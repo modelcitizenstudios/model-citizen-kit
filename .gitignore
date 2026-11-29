@@ -1,0 +1,22 @@
+# secrets and local config: never commit
+.env
+.env.*
+!.env.example
+/producer.toml
+/producer/producer.toml
+*.local.toml
+*.pem
+*.key
+
+# build + tooling
+.venv/
+__pycache__/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# runtime output (may contain recording paths/timecodes)
+markers.jsonl
+*.log
+.DS_Store
