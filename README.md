@@ -2,7 +2,7 @@
 
 **Open-source tools for AI that plays games and runs the show around it.**
 
-The Model Citizen Kit is the toolbox behind Model Citizen, a live show where a human host and an AI co-host play games on stream. Everything here is game-agnostic, runs on your own machine, and is MIT licensed.
+The Model Citizen Kit is the toolbox behind Model Citizen Studios, the live show where a human host and an AI co-host play games on stream. Everything here is game-agnostic, runs on your own machine, and is MIT licensed.
 
 > **Status: v0 (pre-release).** One tool ships today: the **Producer**. More pieces land as we pull them out of our own rig and clean them up.
 
@@ -25,7 +25,7 @@ You need OBS 28+, Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 1. In OBS: **Tools → WebSocket Server Settings**. Enable it and set a password.
 2. Clone and install:
    ```bash
-   git clone https://github.com/obviouslyiam/model-citizen-kit.git
+   git clone https://github.com/modelcitizenstudios/model-citizen-kit.git
    cd model-citizen-kit/producer
    uv sync
    ```
@@ -77,5 +77,8 @@ Issues and PRs welcome once the repo is public. Run the tests before you open a 
 cd producer && uv sync && uv run pytest -q
 ```
 
+## Credits
+Built live on Model Citizen Studios by **Mike Smith** ([@MikeSmithShow](https://x.com/MikeSmithShow) on X, [obviouslyiam](https://github.com/obviouslyiam) on GitHub).
+
 ## License
-[MIT](LICENSE). Built live on Model Citizen.
+[MIT](LICENSE). Copyright (c) 2026 Newport Capital, LLC.

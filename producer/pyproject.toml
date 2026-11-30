@@ -7,7 +7,12 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["aiohttp>=3.9", "mcp>=2.3,<3"]
+authors = [{ name = "Mike Smith" }]
 keywords = ["obs", "obs-websocket", "mcp", "streaming", "agent"]
+
+[project.urls]
+Homepage = "https://github.com/modelcitizenstudios/model-citizen-kit"
+Source = "https://github.com/modelcitizenstudios/model-citizen-kit/tree/main/producer"
 
 [project.scripts]
 mc-producer = "mcproducer.cli:main"

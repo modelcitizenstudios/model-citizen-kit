@@ -80,4 +80,4 @@ uv sync && uv run pytest -q   # tests run against a fake OBS (real v5 auth hands
 ```
 
 ## License
-MIT. Built live on Model Citizen.
+MIT. Copyright (c) 2026 Newport Capital, LLC. Built live on Model Citizen Studios by Mike Smith ([@MikeSmithShow](https://x.com/MikeSmithShow)).
