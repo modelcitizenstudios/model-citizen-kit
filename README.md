@@ -4,7 +4,7 @@
 
 The Model Citizen Kit is the toolbox behind Model Citizen Studios, the live show where a human host and an AI co-host play games on stream. Everything here is game-agnostic, runs on your own machine, and is MIT licensed.
 
-> **Status: v0 (pre-release).** One tool ships today: the **Producer**. More pieces land as we pull them out of our own rig and clean them up.
+> **Status: v0.1.0.** One tool ships today: the **Producer**. More pieces land as we pull them out of our own rig and clean them up.
 
 ## What's in v0
 
@@ -66,14 +66,17 @@ This repo is the plumbing. These never go in it:
 
 ## Safety model
 - Local only. MCP runs over stdio; nothing listens on the network.
-- Read-only by default. Write tools are a separate, explicit set, and the human's audio is never one of them.
+- Read tools never change OBS. Write tools are six named OBS requests, and the human's audio is never one of them.
 - An agent can't go live on a red light without naming every red item it's overriding.
 
 ## Security
 Found a way around a guard (mic, stream key, read-only)? Please open a private security advisory on this repo instead of a public issue.
 
+## Community
+Builders hang out in **#builders** on the Model Citizen Discord: https://discord.gg/tBuKvqnmYE. Ask questions, show what you built, tell us what to pull out of the rig next.
+
 ## Contributing
-Issues and PRs welcome once the repo is public. Run the tests before you open a PR:
+Issues and PRs welcome. Keep the kit game-agnostic, and keep the guard rails: no tool that changes the human's audio or reads a stream key. Run the tests before you open a PR:
 ```bash
 cd producer && uv sync && uv run pytest -q
 ```
