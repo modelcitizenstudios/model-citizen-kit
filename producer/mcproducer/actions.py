@@ -181,7 +181,7 @@ async def clip_marker(cfg: Config, label: str = "") -> dict:
                 try:
                     await obs.req("CreateRecordChapter", {"chapterName": label})
                     chapter = True
-                except OBSError as e:  # OBS < 30.2 or a format without chapters (needs Hybrid MP4)
+                except OBSError as e:  # OBS < 30.2 or a format without chapters (needs Hybrid MP4/MOV)
                     chapter = f"not supported here ({e})"
             folder = cfg.markers_dir
             if not folder:

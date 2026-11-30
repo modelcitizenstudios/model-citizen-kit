@@ -77,7 +77,7 @@ Copy `examples/producer.toml` to `producer/producer.toml` (gitignored), or point
 | `record_stop` | | stops; returns the file path |
 | `stream_start` | `acknowledge=[]`, `listen_seconds=5` | preflight gate, then goes live and checks the output is active |
 | `stream_stop` | `confirm=false` | ends the stream only with `confirm=true` |
-| `clip_marker` | `label` | OBS record chapter where supported (OBS 30.2+, Hybrid MP4) + a line in `markers.jsonl` beside your recordings |
+| `clip_marker` | `label` | OBS record chapter where supported (OBS 30.2+, Hybrid MP4 or Hybrid MOV) + a line in `markers.jsonl` beside your recordings |
 
 ## Pair it with (free, run inside OBS)
 - **Mic-Check** (Lua script): alarms when the mic mute state doesn't match the scene
