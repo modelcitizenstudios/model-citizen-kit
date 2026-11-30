@@ -3,9 +3,9 @@ import math
 
 import pytest
 
-from mcproducer import checks, core
+from mcproducer import actions, checks, core
 from mcproducer.config import Config, load
-from mcproducer.obs import OBS, GuardError, guard
+from mcproducer.obs import OBS, WRITE_REQUESTS, GuardError, guard
 from tests.fake_obs import PASSWORD, FakeOBS
 
 
@@ -205,5 +205,143 @@ def test_config_tables_and_unknown_keys(tmp_path):
 def test_mcp_tools_registered():
     from mcproducer.server import build
     tools = run(build(Config()).list_tools())
-    assert {t.name for t in tools} == {"obs_status", "preflight", "health"}
-    assert all(t.annotations.read_only_hint for t in tools)
+    names = {t.name: t for t in tools}
+    reads = {"obs_status", "preflight", "health", "scene_list"}
+    writes = {"scene_switch", "record_start", "record_stop", "stream_start", "stream_stop", "clip_marker"}
+    assert set(names) == reads | writes
+    assert all(names[n].annotations.read_only_hint for n in reads)
+    assert not any(names[n].annotations.read_only_hint for n in writes)
+    assert names["stream_stop"].annotations.destructive_hint
+
+
+# ---- write tools -------------------------------------------------------------------------------
+
+WRITE_TYPES = set(WRITE_REQUESTS)
+
+
+def sent_writes(fake):
+    return [rt for rt, _ in fake.requests if not rt.startswith("Get")]
+
+
+def test_guard_write_allowlist():
+    for rt in ("SetVideoSettings", "SetInputSettings", "CreateInput", "SetProfileParameter", "CallVendorRequest"):
+        with pytest.raises(GuardError, match="not one of"):
+            guard(rt, {}, read_only=False, protected={"Mic/Aux"})
+    for rt in WRITE_REQUESTS:
+        guard(rt, {}, read_only=False, protected={"Mic/Aux"})
+    with pytest.raises(GuardError, match="protected"):  # even an allowed write can't name the mic
+        guard("SetCurrentProgramScene", {"sceneName": "Mic/Aux"}, read_only=False, protected={"Mic/Aux"})
+
+
+def test_scene_list_and_switch():
+    async def go(fake):
+        cfg = cfg_for(fake)
+        return await actions.scene_list(cfg), await actions.scene_switch(cfg, "BRB"), fake.state["scene"]
+    (sl, sw, now), fake = run(_with_fake(go))
+    assert sl["current"] == "Live" and sl["scenes"] == ["Starting Soon", "Live", "BRB", "Ending"]
+    assert sw == {"ok": True, "action": "scene_switch", "from": "Live", "scene": "BRB"} and now == "BRB"
+    assert sent_writes(fake) == ["SetCurrentProgramScene"]
+
+
+def test_scene_switch_refuses_unknown_and_not_allowed():
+    async def go(fake):
+        a = await actions.scene_switch(cfg_for(fake), "Nope")
+        b = await actions.scene_switch(cfg_for(fake, allowed_scenes=["Live", "BRB"]), "Ending")
+        return a, b
+    (a, b), fake = run(_with_fake(go))
+    assert not a["ok"] and "no scene" in a["refused"]
+    assert not b["ok"] and "allowed_scenes" in b["refused"]
+    assert sent_writes(fake) == [] and fake.state["scene"] == "Live"
+
+
+def test_record_start_green_and_timecode_moving():
+    async def go(fake):
+        return await actions.record_start(cfg_for(fake, record_verify_s=1.0))
+    r, fake = run(_with_fake(go))
+    assert r["ok"] and r["moving"], r
+    assert sent_writes(fake) == ["StartRecord"]
+
+
+def test_record_start_stalled_timecode_is_not_ok():
+    r, fake = run(_with_fake(lambda f: actions.record_start(cfg_for(f, record_verify_s=0.8)),
+                             setup=lambda s: s.update(rec_advance_ms=0)))
+    assert not r["ok"] and r["started"] and "not moving" in r["problem"]
+
+
+def test_record_start_refuses_on_red_preflight_until_exact_ack():
+    async def go(fake):
+        cfg = cfg_for(fake, record_verify_s=0.8)
+        refused = await actions.record_start(cfg)
+        wrong = await actions.record_start(cfg, acknowledge=["fps"])
+        writes_before = list(sent_writes(fake))
+        ok = await actions.record_start(cfg, acknowledge=["mic_unmuted"])
+        return refused, wrong, writes_before, ok
+    (refused, wrong, before, ok), fake = run(_with_fake(go, setup=lambda s: s["inputs"]["Mic/Aux"].update(muted=True)))
+    assert not refused["ok"] and refused["fails"] == ["mic_unmuted"]
+    assert not wrong["ok"] and before == []
+    assert ok["ok"] and sent_writes(fake) == ["StartRecord"]
+    assert all(rt not in ("SetInputMute", "ToggleInputMute") for rt, _ in fake.requests)  # never "fixes" the mic
+
+
+def test_stream_start_gate_and_stop_confirm():
+    async def go(fake):
+        cfg = cfg_for(fake, record_verify_s=0.5)
+        refused = await actions.stream_start(cfg, listen_seconds=0.3)
+        fake.state["video"]["outputHeight"] = 1080
+        live = await actions.stream_start(cfg, listen_seconds=0.3)
+        no_confirm = await actions.stream_stop(cfg)
+        still_live = fake.state["stream_active"]
+        stopped = await actions.stream_stop(cfg, confirm=True)
+        return refused, live, no_confirm, still_live, stopped
+    (refused, live, no_confirm, still_live, stopped), fake = run(
+        _with_fake(go, setup=lambda s: s["video"].update(outputHeight=720)))
+    assert not refused["ok"] and refused["fails"] == ["output_resolution"]
+    assert live["ok"] and live["live"]
+    assert not no_confirm["ok"] and still_live
+    assert stopped["ok"] and not fake.state["stream_active"]
+    assert sent_writes(fake) == ["StartStream", "StopStream"]
+
+
+def test_stream_start_reports_output_not_active():
+    r, _ = run(_with_fake(lambda f: actions.stream_start(cfg_for(f, record_verify_s=0.5), listen_seconds=0.3),
+                          setup=lambda s: s.update(stream_starts=False)))
+    assert not r["ok"] and r["started"] and "not active" in r["problem"]
+
+
+def test_record_stop():
+    async def go(fake):
+        return await actions.record_stop(cfg_for(fake))
+    r, fake = run(_with_fake(go, setup=lambda s: s.update(rec_active=True)))
+    assert r["ok"] and r["output_path"].endswith("rec.mkv") and not fake.state["rec_active"]
+    r2, _ = run(_with_fake(go))
+    assert r2 == {"ok": True, "action": "record_stop", "was_recording": False}
+
+
+def test_clip_marker_chapter_and_sidecar(tmp_path):
+    async def go(fake):
+        fake.state["record_dir"] = str(tmp_path)
+        return await actions.clip_marker(cfg_for(fake), "first wanted level")
+    r, fake = run(_with_fake(go, setup=lambda s: s.update(rec_active=True)))
+    assert r["ok"] and r["chapter"] is True and fake.state["chapters"] == ["first wanted level"]
+    lines = (tmp_path / "markers.jsonl").read_text().splitlines()
+    assert len(lines) == 1 and '"first wanted level"' in lines[0] and r["sidecar"] == str(tmp_path / "markers.jsonl")
+
+
+def test_clip_marker_without_chapter_support_still_writes_sidecar(tmp_path):
+    async def go(fake):
+        return await actions.clip_marker(cfg_for(fake, markers_dir=str(tmp_path)), "x")
+    r, _ = run(_with_fake(go, setup=lambda s: s.update(rec_active=True, chapters_supported=False)))
+    assert r["ok"] and "not supported" in r["chapter"] and (tmp_path / "markers.jsonl").exists()
+
+
+def test_clip_marker_refuses_when_idle(tmp_path):
+    r, fake = run(_with_fake(lambda f: actions.clip_marker(cfg_for(f, markers_dir=str(tmp_path)), "x")))
+    assert not r["ok"] and sent_writes(fake) == [] and not (tmp_path / "markers.jsonl").exists()
+
+
+def test_write_tools_obs_down():
+    cfg = Config(port=1, keychain_service="model-citizen-producer-test-none")
+    for coro in (actions.scene_switch(cfg, "Live"), actions.record_stop(cfg), actions.stream_stop(cfg, True),
+                 actions.clip_marker(cfg, "x"), actions.record_start(cfg)):
+        r = run(coro)
+        assert r["ok"] is False

@@ -5,6 +5,7 @@ Auth: base64(sha256(base64(sha256(password + salt)) + challenge)).
 
 The guard runs inside this process, before a request leaves it:
   * read_only (default): only Get* requests go out.
+  * write sessions: only the requests in their allowlist (WRITE_REQUESTS) go out, nothing else.
   * protected inputs (the human's mic): no Set*/Toggle*/Remove*/... request that names one, ever.
   * secrets: requests that return or change the stream key are always refused.
 """
@@ -23,6 +24,9 @@ OP_HELLO, OP_IDENTIFY, OP_IDENTIFIED, OP_EVENT, OP_REQUEST, OP_RESPONSE = 0, 1, 
 EV_INPUT_VOLUME_METERS = 1 << 16
 SECRET_REQUESTS = {"GetStreamServiceSettings", "SetStreamServiceSettings"}
 READ_PREFIXES = ("Get",)
+# The only changes the Producer ever makes to OBS. Nothing touching audio, sources, filters or settings.
+WRITE_REQUESTS = frozenset({"SetCurrentProgramScene", "StartRecord", "StopRecord",
+                            "StartStream", "StopStream", "CreateRecordChapter"})
 
 
 class OBSError(Exception):
@@ -46,7 +50,8 @@ def _names_in(data: Any) -> set[str]:
     return {data} if isinstance(data, str) else set()
 
 
-def guard(request_type: str, data: dict, *, read_only: bool, protected: set[str]) -> None:
+def guard(request_type: str, data: dict, *, read_only: bool, protected: set[str],
+          allowed_writes: frozenset[str] | None = WRITE_REQUESTS) -> None:
     if request_type in SECRET_REQUESTS:
         raise GuardError(f"refused: {request_type} touches the stream key; the Producer never reads or sets it")
     is_read = request_type.startswith(READ_PREFIXES)
@@ -55,6 +60,9 @@ def guard(request_type: str, data: dict, *, read_only: bool, protected: set[str]
     if not is_read and (hit := _names_in(data) & protected):
         raise GuardError(f"refused: {request_type} on {', '.join(sorted(hit))} "
                          "(protected input; the Producer never changes the human's audio)")
+    if not is_read and allowed_writes is not None and request_type not in allowed_writes:
+        raise GuardError(f"refused: {request_type} is not one of the Producer's write requests "
+                         f"({', '.join(sorted(allowed_writes))})")
 
 
 def mul_to_db(mul: float) -> float:

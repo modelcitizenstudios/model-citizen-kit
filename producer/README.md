@@ -4,7 +4,7 @@
 
 An MCP server that lets Claude (or any MCP client) check your OBS setup before you record or go live and watch it while you're on. It's the first piece of the [Model Citizen Kit](../README.md) (MIT).
 
-> Status: v0.1, week 1. The read-only tools (`obs_status`, `preflight`, `health`) work. Scene switching, recording control, a gated go-live, clip markers, a run sheet and a dashboard come next.
+> Status: v0.1. Read tools (`obs_status`, `preflight`, `health`, `scene_list`) and guarded write tools (`scene_switch`, `record_start`/`record_stop`, a gated `stream_start`, `stream_stop`, `clip_marker`). A run sheet and a dashboard come next.
 
 ## What it checks
 | Check | Passes when |
@@ -25,7 +25,9 @@ Every result says how to fix it.
 ## What it refuses to do
 - **Touch your mic.** Requests that change your mic input (mute, volume, filters, settings) are refused inside the client before they reach OBS. There is no "set mic" tool, by design.
 - **Read your stream key.** `GetStreamServiceSettings` is blocked.
-- **Change anything in a read-only session.** The v0.1 tools only send `Get*` requests.
+- **Change anything it doesn't need to.** Read tools send only `Get*` requests. Write tools can send exactly six requests: switch the program scene, start/stop recording, start/stop streaming, add a record chapter. Anything else (audio, sources, filters, settings, profiles) is refused in the client.
+- **Go live on a red light.** `stream_start` and `record_start` run preflight first and refuse on any fail, unless the caller passes back the exact list of failing check ids as `acknowledge`. The server tells the agent to do that only after the human heard each one and said go.
+- **End your stream by accident.** `stream_stop` refuses without `confirm=true`.
 
 ## Install
 1. OBS 28 or newer. **Tools → WebSocket Server Settings**: enable it and set a password.
@@ -52,6 +54,11 @@ uv run mc-producer preflight            # talk for 5 s during it
 uv run mc-producer preflight --listen 0 # skip the level check
 uv run mc-producer health --window 10
 uv run mc-producer status
+uv run mc-producer scenes
+uv run mc-producer scene BRB
+uv run mc-producer record-start           # refuses on a red preflight; --ack <check_id> per fail to override
+uv run mc-producer marker "great save"
+uv run mc-producer stream-stop --yes
 ```
 Exit code 0 means ready or healthy, 1 means at least one fail.
 
@@ -64,6 +71,13 @@ Copy `examples/producer.toml` to `producer/producer.toml` (gitignored), or point
 | `obs_status` | | connected, versions, streaming/recording + timecodes, scene |
 | `preflight` | `listen_seconds=5`, `expect_recording=false` | `ready`, summary counts, checks `[{id, status, detail, fix}]` |
 | `health` | `window_seconds=5` | `status`, `alerts`, rates, fps, cpu, disk, bitrate |
+| `scene_list` | | scenes, current scene, the ones `scene_switch` may use |
+| `scene_switch` | `scene` | switches the program scene; refuses unknown scenes and scenes outside `allowed_scenes` |
+| `record_start` | `acknowledge=[]`, `listen_seconds=0` | preflight gate, then starts and checks the timecode is moving (`ok=false` if it isn't) |
+| `record_stop` | | stops; returns the file path |
+| `stream_start` | `acknowledge=[]`, `listen_seconds=5` | preflight gate, then goes live and checks the output is active |
+| `stream_stop` | `confirm=false` | ends the stream only with `confirm=true` |
+| `clip_marker` | `label` | OBS record chapter where supported (OBS 30.2+, Hybrid MP4) + a line in `markers.jsonl` beside your recordings |
 
 ## Pair it with (free, run inside OBS)
 - **Mic-Check** (Lua script): alarms when the mic mute state doesn't match the scene

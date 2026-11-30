@@ -38,6 +38,7 @@ class Config:
     min_height: int = 1080
     fps: int | None = None
     required_scenes: list[str] = field(default_factory=list)
+    allowed_scenes: list[str] = field(default_factory=list)  # scene_switch targets; empty = any existing scene
     min_free_gb: float = 40.0
     warn_free_gb: float = 20.0
 
@@ -45,6 +46,10 @@ class Config:
     lag_warn_pct: float = 1.0
     lag_fail_pct: float = 5.0
     cpu_warn_pct: float = 85.0
+
+    # write tools
+    record_verify_s: float = 2.0          # after record_start, how long to watch the timecode move
+    markers_dir: str | None = None        # sidecar markers.jsonl folder; default = OBS's record folder
 
     @property
     def url(self) -> str:

@@ -22,3 +22,8 @@ required_scenes = ["Starting Soon", "Live", "BRB", "Ending"]
 [disk]
 min_free_gb = 40
 warn_free_gb = 20
+
+[write]
+allowed_scenes = []            # scene_switch targets; empty = any scene that exists
+record_verify_s = 2.0          # after record_start, seconds to watch the timecode move
+# markers_dir = "~/Movies"     # where markers.jsonl goes; default = OBS's recording folder

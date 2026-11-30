@@ -27,6 +27,8 @@ def default_state() -> dict:
         "render_total": 1000, "render_skipped": 0, "render_skip_per_req": 0,
         "out_total": 1000, "out_skipped": 0,
         "cpu": 20.0,
+        "record_dir": "/fake/Movies", "chapters_supported": True, "chapters": [],
+        "stream_starts": True,
     }
 
 
@@ -114,7 +116,29 @@ class FakeOBS:
         if rt == "GetCurrentProgramScene":
             return True, {"currentProgramSceneName": s["scene"]}
         if rt == "GetRecordDirectory":
-            return True, {"recordDirectory": "/fake/Movies"}
+            return True, {"recordDirectory": s["record_dir"]}
+        if rt == "SetCurrentProgramScene":
+            if data.get("sceneName") not in s["scenes"]:
+                return False, None
+            s["scene"] = data["sceneName"]
+            return True, {}
+        if rt == "StartRecord":
+            s["rec_active"], s["rec_duration"] = True, 0
+            return True, {}
+        if rt == "StopRecord":
+            s["rec_active"] = False
+            return True, {"outputPath": f"{s['record_dir']}/rec.mkv"}
+        if rt == "StartStream":
+            s["stream_active"] = s["stream_starts"]
+            return True, {}
+        if rt == "StopStream":
+            s["stream_active"] = False
+            return True, {}
+        if rt == "CreateRecordChapter":
+            if not s["chapters_supported"]:
+                return False, None
+            s["chapters"].append(data.get("chapterName"))
+            return True, {}
         if rt == "GetStats":
             s["render_total"] += 60
             s["render_skipped"] += s["render_skip_per_req"]

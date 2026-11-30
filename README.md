@@ -10,12 +10,13 @@ The Model Citizen Kit is the toolbox behind Model Citizen Studios, the live show
 
 | Piece | What it does | Status |
 |---|---|---|
-| [**Producer**](producer/) | An MCP server for OBS. Your agent (Claude or any MCP client) runs a preflight before you record or go live and watches stream health while you're on. It refuses to touch your mic or read your stream key. | **v0.1: read-only tools work** (`obs_status`, `preflight`, `health`), 26 tests |
+| [**Producer**](producer/) | An MCP server for OBS. Your agent (Claude or any MCP client) runs a preflight before you record or go live, watches stream health while you're on, switches scenes, starts and stops recording and streaming behind a preflight gate, and drops clip markers. It refuses to touch your mic or read your stream key. | **v0.1:** 4 read tools + 6 guarded write tools, 39 tests |
 
 ### Producer, in one screen
 - **Preflight:** mic present, unmuted, fader up, real level while you talk; game audio below the mic; output resolution and fps; required scenes exist; disk space; recording timecode actually moving.
 - **Health:** render lag, encoder lag and network drops as **rates over the last few seconds**, not lifetime totals, plus fps, CPU, frame time, disk, stalled recording and bitrate.
-- **Guard rails, in the client:** requests that change your mic are refused before they reach OBS. The stream key request is blocked. v0.1 sessions send only `Get*` requests.
+- **Scenes, recording, streaming, markers:** `scene_switch`, `record_start`/`record_stop` (checks the timecode is actually moving), `stream_start` (gated on preflight), `stream_stop` (needs `confirm`), `clip_marker` (OBS chapter + `markers.jsonl`).
+- **Guard rails, in the client:** write tools can send six OBS requests and nothing else. Requests that change your mic are refused before they reach OBS. The stream key request is blocked.
 - Every check returns `{id, status, detail, fix}`. The `fix` is a sentence a person can act on.
 
 ## Quickstart (Producer)
@@ -48,7 +49,7 @@ Config (scene names, mic input name, thresholds): copy `producer/examples/produc
 ## What's coming
 Pulled from our own rig, made game-agnostic, one piece at a time:
 
-1. **Producer, write tools:** scene switch, record start/stop with a timecode check, a gated go-live (refuses on a red preflight unless you acknowledge each red item), clip markers, run sheet, local dashboard.
+1. **Producer:** run sheet (segments, timers, scene per segment) and a local dashboard.
 2. **Virtual controller:** a merged gamepad your agent drives, with a hardware kill switch.
 3. **Eyes:** capture card / window capture and HUD-reading helpers.
 4. **Reflexes + brain loop:** a mini-game solver interface, a stuck watchdog, and a loop with swappable model providers.
