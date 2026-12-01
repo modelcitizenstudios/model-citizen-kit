@@ -51,6 +51,27 @@ class Config:
     record_verify_s: float = 2.0          # after record_start, how long to watch the timecode move
     markers_dir: str | None = None        # sidecar markers.jsonl folder; default = OBS's record folder
 
+    # voice command router (router.py). Put these under [router].
+    wake_words: list[str] = field(default_factory=lambda: ["producer"])
+    voice_scenes: list[str] = field(default_factory=list)   # scenes a voice command may pick; default
+                                                            # allowed_scenes, else required_scenes
+    scene_aliases: dict[str, str] = field(default_factory=dict)  # spoken name -> scene, e.g. {rl = "RL"}
+    brb_scene: str = "BRB"
+    end_scene: str = "Ending"                 # switching here by voice needs a yes
+    confirm_s: float = 5.0                    # how long a "yes" / "end it" is waited for
+    repeat_s: float = 10.0                    # same command at most once per this many seconds
+    settle_s: float = 3.0                     # no commands this long after a voice scene change
+    countdown_s: float = 10.0                 # end-the-stream countdown
+    undo_s: float = 30.0                      # "cancel"/"undo" reverses the last action within this
+    health_window_s: float = 2.0
+    hooks_url: str = ""                       # host app API for mute / unmute / skip (empty = not wired)
+    hooks_token_file: str = ""                # file holding the token sent as the hooks_token_header
+    hooks_token_header: str = "X-Token"
+    hook_mute_path: str = ""
+    hook_unmute_path: str = ""
+    hook_skip_path: str = ""
+    router_log_dir: str = "~/.model-citizen-producer"
+
     @property
     def url(self) -> str:
         return f"ws://{self.host}:{self.port}"

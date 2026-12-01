@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Voice command router** (`mcproducer.router`, `mc-producer router`): a co-host acts as the producer from the host's mic only. Wake word, a fixed list of nine commands (clip, BRB, back, mute/unmute, scene, stream health, skip shoutout, record start/stop, end stream), confirm-first for the end scene, stopping a recording while live and ending the stream (two steps + a cancellable countdown), cancel/undo, hands off, rate limits, self-echo guard, optional classifier that can only pick from the list, JSONL action log. 27 tests, including "game audio saying 'clip that' never fires". Not yet tested on a live setup.
+
 ## v0.1.0 (unreleased)
 First release of the Model Citizen Kit: the **Producer**, an MCP server for OBS.
 

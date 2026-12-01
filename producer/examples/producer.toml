@@ -27,3 +27,22 @@ warn_free_gb = 20
 allowed_scenes = []            # scene_switch targets; empty = any scene that exists
 record_verify_s = 2.0          # after record_start, seconds to watch the timecode move
 # markers_dir = "~/Movies"     # where markers.jsonl goes; default = OBS's recording folder
+
+[router]
+# Voice commands from the host's mic (mc-producer router, or import mcproducer.router).
+wake_words = ["producer"]      # what the host says first: "Producer, clip that"
+voice_scenes = []              # scenes a voice command may pick; empty = allowed_scenes, else required_scenes
+scene_aliases = {}             # spoken name -> scene, e.g. { "rocket league" = "RL" }
+brb_scene = "BRB"
+end_scene = "Ending"           # switching here by voice needs a "yes"
+confirm_s = 5.0                # seconds to wait for "yes" / "end it"; silence = cancel
+repeat_s = 10.0                # same command at most once per this many seconds
+settle_s = 3.0                 # no commands this long after a voice scene change
+countdown_s = 10.0             # end-the-stream countdown ("cancel" stops it)
+# Optional: your co-host app's local API for mute / unmute / skip-shoutout (POST, token header).
+# hooks_url = "http://127.0.0.1:8765"
+# hooks_token_file = "~/.my-cohost/api.token"
+# hooks_token_header = "X-Token"
+# hook_mute_path = "/api/mute"
+# hook_unmute_path = "/api/unmute"
+# hook_skip_path = "/api/shoutout/skip"

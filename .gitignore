@@ -20,3 +20,6 @@ build/
 markers.jsonl
 *.log
 .DS_Store
+
+# demo captures (never in git)
+recordings/

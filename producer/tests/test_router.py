@@ -1,0 +1,527 @@
+"""Voice command router: unit + end-to-end against the fake OBS and a fake host-app hooks API."""
+import asyncio
+import json
+
+import pytest
+from aiohttp import web
+
+from mcproducer import router as R
+from mcproducer.config import Config, load
+from mcproducer.router import HttpHooks, Router, health_line, parse_label
+from tests.fake_obs import PASSWORD, FakeOBS
+
+SCENES = ["Starting Soon", "Live", "RL", "Just Chatting", "BRB", "Ending"]
+WRITES = {"SetCurrentProgramScene", "StartRecord", "StopRecord", "StartStream", "StopStream", "CreateRecordChapter"}
+
+
+@pytest.fixture(autouse=True)
+def _pw(monkeypatch):
+    monkeypatch.setenv("OBS_WS_PASSWORD", PASSWORD)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    async def sleep(self, s):
+        self.t += s
+        await asyncio.sleep(0)
+
+
+class FakeHost:
+    """The host app's local API (mute / unmute / shoutout skip), token-checked."""
+    TOKEN = "tok-123"
+
+    def __init__(self, tmp_path, skip_status=200):
+        self.calls: list[str] = []
+        self.skip_status = skip_status
+        self.token_file = tmp_path / "api.token"
+        self.token_file.write_text(self.TOKEN)
+
+    async def __aenter__(self):
+        app = web.Application()
+        for name in ("mute", "unmute", "skip"):
+            app.router.add_post(f"/api/{name}", self._h(name))
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        self.port = site._server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.runner.cleanup()
+
+    def _h(self, name):
+        async def h(request):
+            if request.headers.get("X-Token") != self.TOKEN:
+                return web.Response(status=401)
+            self.calls.append(name)
+            return web.Response(status=self.skip_status if name == "skip" else 200)
+        return h
+
+    def hooks(self):
+        return HttpHooks(f"http://127.0.0.1:{self.port}", str(self.token_file), "X-Token",
+                         {"mute": "/api/mute", "unmute": "/api/unmute", "skip": "/api/skip"})
+
+
+def cfg_for(fake, **kw) -> Config:
+    base = dict(port=fake.port, keychain_service="model-citizen-producer-test-none", wake_words=["Nova"],
+                required_scenes=SCENES, scene_aliases={"rocket league": "RL", "chatting": "Just Chatting"},
+                record_verify_s=0.5, health_window_s=0.3)
+    base.update(kw)
+    return Config(**base)
+
+
+async def setup(tmp_path, *, live=False, recording=False, scene="Live", hooks=True, classify=None, **kw):
+    """Start fake OBS (+ host API); returns (router, fake, host, clock, said)."""
+    fake = await FakeOBS(PASSWORD).__aenter__()
+    fake.state["scenes"] = SCENES
+    fake.state["scene"] = scene
+    fake.state["stream_active"] = live
+    fake.state["rec_active"] = recording
+    host = await FakeHost(tmp_path).__aenter__() if hooks else None
+    clock, said = Clock(), []
+    r = Router(cfg_for(fake, **kw), hooks=host.hooks() if host else None, classify=classify,
+               on_say=said.append, now=clock, sleep=clock.sleep, log_dir=str(tmp_path / "logs"))
+    return r, fake, host, clock, said
+
+
+async def teardown(fake, host):
+    await fake.__aexit__()
+    if host:
+        await host.__aexit__()
+
+
+def writes(fake):
+    return [rt for rt, _ in fake.requests if rt in WRITES]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# ---- the safety gate ------------------------------------------------------------------------------
+
+def test_game_audio_saying_clip_that_never_fires(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True)
+        try:
+            for src in ("game_audio", "chat", "cohost_tts", "stream_audio"):
+                rep = await r.hear("Nova, clip that!", source=src)
+                assert rep.status == "ignored"
+            # game audio bleeding into the host mic has no wake word
+            for text in ("clip that", "Clip that!", "mark that", "BRB", "end the stream", "stop recording"):
+                rep = await r.hear(text)
+                assert rep.status == "not_command" and rep.intent is None
+            assert writes(fake) == [] and host.calls == [] and said == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_own_voice_echo_is_ignored(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True)
+        try:
+            r.heard_self("Should I say: Nova, clip that?")
+            rep = await r.hear("Nova, clip that")
+            assert rep.status == "echo" and writes(fake) == []
+            clock.t += 11                                       # echo window passed: the host's own words count
+            rep = await r.hear("Nova, clip that")
+            assert rep.status == "acted"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_conversation_with_wake_word_is_not_a_command(tmp_path):
+    calls = []
+
+    async def classify(text, scenes):
+        calls.append(text)
+        return None, None
+
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, classify=classify)
+        try:
+            for text in ("Nova, what a save that was", "Nova, how are you feeling today?", "Nova"):
+                rep = await r.hear(text)
+                assert rep.status == "not_command"
+            assert calls == []                                  # no command word: the model isn't even asked
+            assert writes(fake) == [] and said == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_never_list_has_no_code_path():
+    assert not set(R.NEVER) & set(R.COMMANDS)
+    for name in R.NEVER:
+        assert not hasattr(Router, f"_do_{name}") and not hasattr(Router, f"_go_{name}")
+    src = open(R.__file__).read()
+    assert "stream_start" not in src.replace('"stream_start"', "")    # only named in NEVER
+    assert "StartStream" not in src and "SetInput" not in src
+
+
+# ---- commands -------------------------------------------------------------------------------------
+
+def test_clip_that_marks_and_rate_limits(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True)
+        try:
+            rep = await r.hear("Okay Nova, clip that.")
+            assert rep.status == "acted" and rep.via == "phrase" and said == ["Clipped."]
+            assert fake.state["chapters"] == ["voice clip"]
+            rep = await r.hear("Nova, mark that")          # same command inside 10 s
+            assert rep.status == "limited" and fake.state["chapters"] == ["voice clip"]
+            clock.t += 10.5
+            assert (await r.hear("Nova, mark it")).status == "acted"
+            assert len(fake.state["chapters"]) == 2
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_clip_when_not_recording_says_so(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            rep = await r.hear("Nova, clip that")
+            assert rep.status == "refused" and said[-1] == "We're not recording."
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_brb_then_back_returns_to_the_previous_scene(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, scene="RL")
+        try:
+            rep = await r.hear("Nova, put up my BRB screen")
+            assert rep.status == "acted" and fake.state["scene"] == "BRB" and host.calls == ["mute"]
+            rep = await r.hear("Nova, we're back")         # inside settle_s
+            assert rep.status == "limited" and said[-1] == "One sec." and fake.state["scene"] == "BRB"
+            clock.t += 3.1
+            rep = await r.hear("Nova, we're back")
+            assert rep.status == "acted" and fake.state["scene"] == "RL" and host.calls == ["mute", "unmute"]
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_back_without_brb_asks_once(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, scene="Live")
+        try:
+            rep = await r.hear("Nova, we're back")
+            assert rep.status == "ask" and "Live" in said[-1] and "RL" in said[-1]
+            rep = await r.hear("RL")                            # bare answer, no wake word needed
+            assert rep.status == "acted" and fake.state["scene"] == "RL"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_scene_switch_aliases_and_ambiguity(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            assert (await r.hear("Nova, switch to Rocket League")).status == "acted"
+            assert fake.state["scene"] == "RL"
+            clock.t += 11
+            assert (await r.hear("Nova, cut to just chatting")).status == "acted"
+            assert fake.state["scene"] == "Just Chatting"
+            clock.t += 11
+            rep = await r.hear("Nova, switch to the garage")  # no such scene: ask once
+            assert rep.status == "ask"
+            rep = await r.hear("the garage")
+            assert rep.status == "refused" and said[-1] == "Didn't catch the scene."
+            assert fake.state["scene"] == "Just Chatting"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_switch_to_ending_needs_yes_and_silence_cancels(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, live=True)
+        try:
+            rep = await r.hear("Nova, switch to Ending")
+            assert rep.status == "confirm" and fake.state["scene"] == "Live"
+            clock.t += 6                                        # no answer within confirm_s
+            rep = await r.hear("yes")
+            assert rep.intent is None and fake.state["scene"] == "Live"
+            clock.t += 11
+            await r.hear("Nova, switch to Ending")
+            rep = await r.hear("Yes.")
+            assert rep.status == "acted" and fake.state["scene"] == "Ending"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_record_start_and_stop_confirms_only_while_live(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            assert (await r.hear("Nova, start recording")).status == "acted"
+            assert fake.state["rec_active"]
+            rep = await r.hear("Nova, stop recording")       # not live: no confirm
+            assert rep.status == "acted" and not fake.state["rec_active"]
+
+            fake.state["rec_active"], fake.state["stream_active"] = True, True
+            clock.t += 11
+            rep = await r.hear("Nova, stop the recording")
+            assert rep.status == "confirm" and fake.state["rec_active"]
+            rep = await r.hear("no")
+            assert rep.status == "cancelled" and fake.state["rec_active"]
+            clock.t += 11
+            await r.hear("Nova, stop recording")
+            assert (await r.hear("yep")).status == "acted" and not fake.state["rec_active"]
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_record_start_refuses_on_red_preflight_and_names_it(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        fake.state["video"]["outputWidth"], fake.state["video"]["outputHeight"] = 1280, 720
+        try:
+            rep = await r.hear("Nova, start recording")
+            assert rep.status == "refused" and "output resolution" in said[-1]
+            assert "StartRecord" not in writes(fake)
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_end_stream_two_step_then_countdown(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, live=True, recording=True)
+        try:
+            rep = await r.hear("Nova, end the stream")
+            assert rep.status == "confirm" and said[-1] == "End the stream? Say 'end it'."
+            rep = await r.hear("yes")                           # "yes" is not enough
+            assert rep.status == "confirm" and said[-1] == "Say 'end it' to end the stream."
+            assert fake.state["stream_active"] and fake.state["scene"] == "Live"
+            rep = await r.hear("End it.")
+            assert rep.status == "acted" and fake.state["scene"] == "Ending"
+            await r.wait_idle()
+            assert not fake.state["stream_active"] and fake.state["rec_active"]  # recording keeps running
+            assert said[-3:] == ["Ending in 10.", "5.", "We're off. Recording keeps running."]
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_cancel_during_countdown_keeps_the_stream(tmp_path):
+    async def go():
+        fake_sleep_gate = asyncio.Event()
+        r, fake, host, clock, said = await setup(tmp_path, live=True, scene="RL")
+
+        async def slow_sleep(s):                                # hold the countdown until we cancel
+            await fake_sleep_gate.wait()
+        r.sleep = slow_sleep
+        try:
+            await r.hear("Nova, end the stream")
+            await r.hear("end it")
+            assert fake.state["scene"] == "Ending"
+            rep = await r.hear("cancel")
+            assert rep.status == "cancelled" and said[-1] == "Cancelled. We're staying on."
+            await asyncio.sleep(0.05)
+            assert fake.state["stream_active"] and fake.state["scene"] == "RL"
+            assert "StopStream" not in writes(fake)
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_end_stream_when_not_live(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            rep = await r.hear("Nova, end the stream")
+            assert rep.status == "refused" and said[-1] == "We're not live."
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_mute_unmute_skip_go_to_the_host_app_with_its_token(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            assert (await r.hear("Nova, go quiet")).status == "acted"
+            assert (await r.hear("Nova, mute")).status == "acted"       # mute is never rate-limited
+            assert (await r.hear("Nova, unmute")).status == "acted"
+            assert (await r.hear("Nova, skip that")).status == "acted"
+            assert host.calls == ["mute", "mute", "unmute", "skip"]
+            assert writes(fake) == []                                       # nothing went to OBS
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_skip_endpoint_missing_says_couldnt(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        host.skip_status = 404
+        try:
+            rep = await r.hear("Nova, skip that")
+            assert rep.status == "failed" and said[-1] == R.FAILED
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_no_hooks_configured(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, hooks=False)
+        try:
+            rep = await r.hear("Nova, mute")
+            assert rep.status == "refused" and said[-1] == "That's not wired up yet."
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_undo_reverses_the_last_scene_change(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, scene="Live")
+        try:
+            await r.hear("Nova, switch to RL")
+            rep = await r.hear("Nova, undo")
+            assert rep.status == "cancelled" and fake.state["scene"] == "Live"
+            rep = await r.hear("Nova, undo")
+            assert rep.status == "refused" and said[-1] == "Nothing to undo."
+            assert (await r.hear("no")).intent is None          # bare "no" in conversation does nothing
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_hands_off_disables_commands_but_not_mute(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True)
+        try:
+            assert (await r.hear("Nova, hands off")).status == "acted"
+            assert (await r.hear("Nova, clip that")).status == "disabled"
+            assert (await r.hear("Nova, BRB")).status == "disabled"
+            assert (await r.hear("Nova, mute")).status == "acted"
+            assert writes(fake) == []
+            r.hands_on()
+            assert (await r.hear("Nova, clip that")).status == "acted"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_health_line_only_uses_numbers_it_got(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            rep = await r.hear("Nova, how's the stream?")
+            assert rep.status == "acted"
+            assert said[-1].startswith("Looking good:") and f"{rep.result['fps']:g} fps" in said[-1]
+            assert writes(fake) == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+    assert health_line({"status": "pass"}) == "Looking good."
+    assert health_line({"status": "warn", "alerts": [{"detail": "render lag 3%"}]}) == "Heads up: render lag 3%."
+
+
+def test_poll_is_not_set_up_yet(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            rep = await r.hear("Nova, poll: tacos or pizza")
+            assert rep.status == "refused" and said[-1] == "Polls aren't set up yet."
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_obs_down_says_couldnt(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True)
+        await fake.__aexit__()
+        try:
+            rep = await r.hear("Nova, clip that")
+            assert rep.status == "failed" and said[-1] == R.FAILED
+        finally:
+            await host.__aexit__()
+    run(go())
+
+
+# ---- classifier -----------------------------------------------------------------------------------
+
+def test_classifier_only_picks_from_the_list(tmp_path):
+    answers = {"mark this moment for later": "clip", "flip it over to rocket league": "scene:RL",
+               "start streaming for me": "stream_start", "mute my mic": "none"}
+
+    async def complete(prompt):
+        said = prompt.split("Said: ")[1].split("\n")[0].strip("'")
+        return answers[said]
+
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True, classify=R.make_classifier(complete))
+        try:
+            rep = await r.hear("Nova, mark this moment for later")
+            assert rep.status == "acted" and rep.via == "model" and rep.intent == "clip"
+            rep = await r.hear("Nova, flip it over to rocket league")
+            assert rep.status == "acted" and fake.state["scene"] == "RL"
+            for text in ("Nova, start streaming for me", "Nova, mute my mic"):
+                rep = await r.hear(text)
+                assert rep.status == "not_command"
+            assert "StartStream" not in writes(fake)
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_parse_label():
+    assert parse_label("clip", SCENES) == ("clip", None)
+    assert parse_label(" `scene:rl` ", SCENES) == ("scene", "RL")
+    assert parse_label("scene:Garage", SCENES) == (None, None)
+    assert parse_label("stream_start", SCENES) == (None, None)
+    assert parse_label("none", SCENES) == (None, None)
+    assert parse_label("", SCENES) == (None, None)
+
+
+# ---- log + config ---------------------------------------------------------------------------------
+
+def test_every_command_is_logged(tmp_path):
+    logs = []
+
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True)
+        r.on_log = logs.append
+        try:
+            await r.hear("Nova, clip that")
+            await r.hear("Nova, clip that", source="game_audio")
+            await r.hear("Nova, what a goal")                # conversation: not logged
+        finally:
+            await teardown(fake, host)
+    run(go())
+    assert [(e["status"], e["intent"], e["source"]) for e in logs] == [("acted", "clip", "host_mic"),
+                                                                        ("ignored", None, "game_audio")]
+    files = list((tmp_path / "logs").glob("router-*.jsonl"))
+    assert len(files) == 1 and len(files[0].read_text().splitlines()) == 2
+    assert json.loads(files[0].read_text().splitlines()[0])["said"] == ["Clipped."]
+
+
+def test_router_config_loads_from_a_router_table(tmp_path):
+    p = tmp_path / "producer.toml"
+    p.write_text('[router]\nwake_words = ["Nova"]\nscene_aliases = { rl = "RL" }\n'
+                 'hooks_url = "http://127.0.0.1:8765"\nhook_mute_path = "/api/cohost/mute"\n')
+    cfg = load(p)
+    assert cfg.wake_words == ["Nova"] and cfg.scene_aliases == {"rl": "RL"}
+    h = HttpHooks.from_config(cfg)
+    assert h and h.paths["mute"] == "/api/cohost/mute" and h.paths["skip"] == ""
+    assert HttpHooks.from_config(Config()) is None

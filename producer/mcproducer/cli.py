@@ -1,5 +1,5 @@
 """mc-producer serve | status | preflight | health | scenes | scene | record-start | record-stop |
-stream-start | stream-stop | marker"""
+stream-start | stream-stop | marker | router"""
 from __future__ import annotations
 
 import argparse
@@ -35,6 +35,57 @@ def _print_health(r: dict) -> None:
         print(f"{ICON[a['status']]} {a['id']}: {a['detail']}  (fix: {a['fix']})")
 
 
+async def _router_loop(cfg, jsonl: bool) -> int:
+    """Interactive: each line is what the host said. Start a line with '@game_audio ' (or any
+    '@source ') to send it from another source. Ctrl-D quits."""
+    from dataclasses import asdict
+
+    from .router import HOST, HttpHooks, Router
+
+    def say(line: str) -> None:
+        print(json.dumps({"say": line}) if jsonl else f"   says: {line}", flush=True)
+
+    r = Router(cfg, hooks=HttpHooks.from_config(cfg), on_say=say)
+    if not jsonl:
+        print(f"wake words: {', '.join(cfg.wake_words)} · scenes: {', '.join(r.scenes) or '(any)'} · "
+              f"hooks: {'on' if r.hooks else 'off'} · log: {r.log_dir}/router-*.jsonl", file=sys.stderr)
+    loop = asyncio.get_running_loop()
+    while True:
+        if not jsonl:
+            print("host> ", end="", flush=True, file=sys.stderr)
+        line = await loop.run_in_executor(None, sys.stdin.readline)
+        if not line:
+            break
+        line = line.strip()
+        if not line:
+            continue
+        if jsonl:
+            try:
+                msg = json.loads(line)
+                text, source = str(msg.get("text", "")), str(msg.get("source", HOST))
+            except (ValueError, AttributeError):
+                print(json.dumps({"error": "bad json"}), flush=True)
+                continue
+        else:
+            source = HOST
+            if line.startswith("@"):
+                source, _, line = line[1:].partition(" ")
+            text = line
+        if source == "self":            # what the co-host just said (echo guard)
+            r.heard_self(text)
+            continue
+        rep = await r.hear(text, source)
+        if jsonl:
+            d = asdict(rep)
+            d.pop("lines")              # already sent as {"say"} lines
+            print(json.dumps(d), flush=True)
+        else:
+            print(f"   [{rep.status}{' ' + rep.intent if rep.intent else ''}"
+                  f"{' ' + rep.arg if rep.arg else ''}{' via ' + rep.via if rep.via else ''}]", flush=True)
+    await r.wait_idle()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mc-producer")
     ap.add_argument("--config")
@@ -60,8 +111,13 @@ def main(argv: list[str] | None = None) -> int:
     ss.add_argument("--yes", action="store_true", help="required: really end the stream")
     m = sub.add_parser("marker", help="drop a clip marker")
     m.add_argument("label", nargs="?", default="")
+    rt = sub.add_parser("router", help="voice command router: type what the host says, or --jsonl on stdin")
+    rt.add_argument("--jsonl", action="store_true",
+                    help='read {"text", "source"} lines, write one JSON reply per line (+ {"say"} lines)')
     a = ap.parse_args(argv)
     cfg = load(a.config)
+    if a.cmd == "router":
+        return asyncio.run(_router_loop(cfg, a.jsonl))
     if a.cmd == "serve":
         from .server import build
         build(cfg).run()

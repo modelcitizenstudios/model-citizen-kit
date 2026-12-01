@@ -59,6 +59,7 @@ uv run mc-producer scene BRB
 uv run mc-producer record-start           # refuses on a red preflight; --ack <check_id> per fail to override
 uv run mc-producer marker "great save"
 uv run mc-producer stream-stop --yes
+uv run mc-producer router                # type voice commands (see Voice commands)
 ```
 Exit code 0 means ready or healthy, 1 means at least one fail.
 
@@ -78,6 +79,39 @@ Copy `examples/producer.toml` to `producer/producer.toml` (gitignored), or point
 | `stream_start` | `acknowledge=[]`, `listen_seconds=5` | preflight gate, then goes live and checks the output is active |
 | `stream_stop` | `confirm=false` | ends the stream only with `confirm=true` |
 | `clip_marker` | `label` | OBS record chapter where supported (OBS 30.2+, Hybrid MP4 or Hybrid MOV) + a line in `markers.jsonl` beside your recordings |
+
+## Voice commands (router)
+Your co-host can act as the producer: the host says "Producer, clip that" and it happens. `mcproducer.router` takes speech-to-text from **the host's mic only** and maps it to a fixed list. New, not yet tested on a live setup.
+
+| Say (after the wake word) | Does | Confirm |
+|---|---|---|
+| "clip that" / "mark that" | `clip_marker` | no |
+| "BRB" / "put up the BRB screen" | BRB scene (+ co-host mute hook) | no |
+| "we're back" | the scene before BRB (asks if it doesn't know) | no |
+| "mute" / "go quiet" / "unmute" | your co-host app's mute hook (its own voice only) | no |
+| "switch to <scene>" | `scene_switch` from `voice_scenes` + `scene_aliases` | end scene only |
+| "how's the stream?" | one line from `health`, only numbers it returned | no |
+| "skip that" | your co-host app's skip-shoutout hook | no |
+| "start / stop recording" | `record_start` (refuses on a red preflight and names it) / `record_stop` | stop, while live |
+| "end the stream" | end scene, 10 s countdown, `stream_stop` | two steps: "say 'end it'"; "cancel" stops the countdown |
+
+- **Sources:** only `source="host_mic"` acts. Game audio, chat and the co-host's own voice never do; pass every line the co-host speaks to `heard_self()` so mic bleed can't fire a command.
+- **No wake word, no command.** A bare "yes", "end it" or "cancel" counts only as the answer to a question the router just asked. Silence for `confirm_s` = cancel.
+- **Phrases first.** If a line has a command word but no exact phrase, an optional classifier you supply (`make_classifier(your_fast_model)`) may pick from the same list or `none`. Lines without a command word come back `not_command`: that's conversation, hand it to your co-host as usual.
+- **Never by voice:** go live, the mic, the stream key, OBS settings. There is no code path for them, and the OBS guard refuses them anyway.
+- "cancel" / "undo" reverses the last scene or mute change; "hands off" turns commands off until `hands_on()` (mute and cancel still work). Same command at most once per 10 s; nothing for 3 s after a voice scene change.
+- Every command is logged to `~/.model-citizen-producer/router-YYYYMMDD.jsonl` (and `on_log`).
+
+```python
+from mcproducer.config import load
+from mcproducer.router import Router, HttpHooks, make_classifier
+cfg = load()
+router = Router(cfg, hooks=HttpHooks.from_config(cfg), on_say=speak)   # speak(line) = your TTS
+reply = await router.hear(transcript, source="host_mic")
+if reply.status == "not_command":
+    ...  # normal conversation
+```
+Try it by typing: `uv run mc-producer router` (start a line with `@game_audio ` to send it from another source). Another process can drive it over stdio: `mc-producer router --jsonl` reads `{"text", "source"}` lines and writes one JSON reply per line plus `{"say"}` lines. Config: the `[router]` table in `examples/producer.toml`.
 
 ## Pair it with (free, run inside OBS)
 - **Mic-Check** (Lua script): alarms when the mic mute state doesn't match the scene
