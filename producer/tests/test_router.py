@@ -525,3 +525,38 @@ def test_router_config_loads_from_a_router_table(tmp_path):
     h = HttpHooks.from_config(cfg)
     assert h and h.paths["mute"] == "/api/cohost/mute" and h.paths["skip"] == ""
     assert HttpHooks.from_config(Config()) is None
+
+
+# ---- e2e: the out-of-process interface (mc-producer router --jsonl) ----------------------------------
+
+def test_jsonl_cli_end_to_end(tmp_path):
+    """What a host app sees over stdio: game audio never fires, the host's command does, conversation passes."""
+    import os
+    import sys
+
+    async def go():
+        async with FakeOBS(PASSWORD) as fake:
+            fake.state["scenes"], fake.state["rec_active"] = SCENES, True
+            cfg = tmp_path / "producer.toml"
+            cfg.write_text(f'[obs]\nport = {fake.port}\nkeychain_service = "model-citizen-producer-test-none"\n'
+                           f'[router]\nwake_words = ["Nova"]\nrouter_log_dir = "{tmp_path}/logs"\n'
+                           f'voice_scenes = {json.dumps(SCENES)}\n')
+            env = {**os.environ, "OBS_WS_PASSWORD": PASSWORD, "PRODUCER_CONFIG": str(cfg)}
+            lines = [{"text": "Nova, clip that", "source": "game_audio"},
+                     {"text": "clip that"},
+                     {"text": "Nova, what a save"},
+                     {"text": "Nova, clip that", "source": "host_mic"},
+                     {"text": "Nova, BRB"}]
+            p = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "mcproducer.cli", "router", "--jsonl", env=env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await asyncio.wait_for(
+                p.communicate("".join(json.dumps(x) + "\n" for x in lines).encode()), 30)
+            assert p.returncode == 0, err.decode()
+            msgs = [json.loads(x) for x in out.decode().splitlines()]
+            replies = [m for m in msgs if "status" in m]
+            assert [m["status"] for m in replies] == ["ignored", "not_command", "not_command", "acted", "acted"]
+            assert {"say": "Clipped."} in msgs and {"say": "BRB's up."} in msgs
+            assert fake.state["chapters"] == ["voice clip"] and fake.state["scene"] == "BRB"
+            assert "StartStream" not in [rt for rt, _ in fake.requests]
+    run(go())
