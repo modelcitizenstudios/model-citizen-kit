@@ -4,13 +4,14 @@
 
 The Model Citizen Kit is the toolbox behind Model Citizen Studios, the live show where a human host and an AI co-host play games on stream. Everything here is game-agnostic, runs on your own machine, and is MIT licensed.
 
-> **Status: v0.1.0.** One tool ships today: the **Producer**. More pieces land as we pull them out of our own rig and clean them up.
+> **Status: v0.1.0.** Two tools ship today: the **Producer** and **Clips**. More pieces land as we pull them out of our own rig and clean them up.
 
 ## What's in v0
 
 | Piece | What it does | Status |
 |---|---|---|
 | [**Producer**](producer/) | An MCP server for OBS. Your agent (Claude or any MCP client) runs a preflight before you record or go live, watches stream health while you're on, switches scenes, starts and stops recording and streaming behind a preflight gate, and drops clip markers. It refuses to touch your mic or read your stream key. | **v0.1:** 4 read tools + 6 guarded write tools, 39 tests |
+| [**Clips**](https://github.com/modelcitizenstudios/model-citizen-clips) | Turns your own stream recordings into vertical, captioned clips with the AI disclosure built in. Reads your AI player's event log to find the moments, and a human approves every clip. Its own repo. | **v0.1.0**, 29 tests |
 
 ### Producer, in one screen
 - **Preflight:** mic present, unmuted, fader up, real level while you talk; game audio below the mic; output resolution and fps; required scenes exist; disk space; recording timecode actually moving.
