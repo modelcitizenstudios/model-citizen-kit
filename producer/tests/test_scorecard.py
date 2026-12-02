@@ -271,3 +271,15 @@ def test_hud_readouts_in_quiet_remarks_go_to_review(tmp_path):
     md, res = build(d, [labels(tmp_path, GOALS)])
     assert res["C4"]["hud_narration"] == 1 and "Up one with four" in md
     assert "boost pad" not in md.split("## C4")[1].split("## C5")[0]
+
+
+def test_live_session_prefers_record_t0(tmp_path):
+    start = datetime(2026, 12, 2, 19, 5, 0).timestamp()
+    live = [dict(det(1, 0, "kickoff"), t=5000.0 + 10.2, wall=start + 2 + 10.6),
+            dict(det(2, 0, "goal_for"), t=5000.0 + 40.4, wall=start + 2 + 40.9)]
+    d = session(tmp_path, [line(start + 2 + 42.0, "One-nil!", "score 1 0", ev=live[1])], live)
+    (d / "session.json").write_text(json.dumps({"record_t0": start + 2, "started": start}))
+    lab = labels(tmp_path, GOALS[:2], {"video": "/m/2026-12-02 19-05-00.mov"})  # file name 2 s off
+    md, res = build(d, [lab])
+    assert res["alignment"].startswith("session.json record_t0")
+    assert res["C2"]["hit_le_3s"] == 1

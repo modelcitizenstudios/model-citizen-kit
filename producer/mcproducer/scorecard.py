@@ -318,7 +318,16 @@ def align(s: Session, lab: Labels, offset: float | None = None) -> tuple[Clock |
     if len(media) >= 3 and abs(statistics.median(media)) < 1.5:
         clk = Clock([(float(e["t"]), float(e["wall"])) for e in s.events if "wall" in e])
         return clk, "replay (detector media time = recording time)", len(media)
-    # 2) live: recording start from the OBS file name ("2026-12-01 15-20-57.mov", local time)
+    # 2) live: the host app logged when it started the recording (wall clock at recording t = 0)
+    try:
+        t0 = json.loads((s.path / "session.json").read_text()).get("record_t0")
+    except (OSError, ValueError):
+        t0 = None
+    if t0:
+        got = _anchor_matches([(float(e["wall"]), DET2LABEL[e["type"]]) for e in ev], labs,
+                              float(t0), tol=6.0)
+        return Clock.const(float(t0)), "session.json record_t0 (recording start)", len(got)
+    # 3) live: recording start from the OBS file name ("2026-12-01 15-20-57.mov", local time)
     m = re.search(r"(\d{4}-\d\d-\d\d) (\d\d)-(\d\d)-(\d\d)", str(lab.meta.get("video", "")))
     if m:
         start = datetime.strptime(f"{m[1]} {m[2]}:{m[3]}:{m[4]}", "%Y-%m-%d %H:%M:%S").timestamp()
@@ -326,7 +335,7 @@ def align(s: Session, lab: Labels, offset: float | None = None) -> tuple[Clock |
                               tol=6.0)
         if len(got) >= 2 or not ev:
             return Clock.const(start), "recording file name (OBS start time, ±1 s)", len(got)
-    # 3) consensus: the offset most detector anchors agree on
+    # 4) consensus: the offset most detector anchors agree on
     best = (None, 0)
     for e in ev:
         for r in labs:
@@ -351,7 +360,7 @@ def pick_labels(s: Session, paths: list[Path], offset: float | None):
         lo, hi = off.t(s.start), off.t(s.end)
         inside = sum(1 for r in lab.rows if lo <= r["t"] <= hi)
         rank = 0 if how.startswith("given") else 3 if how.startswith("replay") else \
-            2 if how.startswith("recording") else 1
+            2 if how.startswith(("recording", "session.json")) else 1
         score = (rank, n, inside)
         if best is None or score > best[0]:
             best = (score, lab, off, how, n)
