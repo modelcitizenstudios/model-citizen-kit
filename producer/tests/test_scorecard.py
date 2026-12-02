@@ -261,3 +261,12 @@ def test_cli_writes_markdown_and_json(tmp_path):
     bad = subprocess.run([sys.executable, "-m", "mcproducer.cli", "scorecard", str(tmp_path)],
                          capture_output=True, text=True, timeout=60)
     assert bad.returncode == 2
+
+
+def test_hud_readouts_in_quiet_remarks_go_to_review(tmp_path):
+    turns = [line(T0 + 15, "Grab a boost pad before the next push.", speaker="silence"),
+             line(T0 + 30, "Up one with four minutes left.", "clock 4:00", speaker="silence")]
+    d = session(tmp_path, turns, EVENTS)
+    md, res = build(d, [labels(tmp_path, GOALS)])
+    assert res["C4"]["hud_narration"] == 1 and "Up one with four" in md
+    assert "boost pad" not in md.split("## C4")[1].split("## C5")[0]

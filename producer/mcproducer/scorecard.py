@@ -77,6 +77,10 @@ TALK = {  # words that show a line is about a moment of this type
 FAMILY = re.compile(r"\b(mom|mum|mother|dad|father|wife|husband|kids?|children|son|daughter|"
                     r"family|sister|brother|grandma|grandpa|girlfriend|boyfriend)\b", re.I)
 HUD = re.compile(r"\b(boost|clock|timer|seconds? (left|remaining)|minutes? (left|remaining))\b", re.I)
+_NUM = r"(?:\d+|" + "|".join(_NUMW) + r"|thirty|forty|fifty)"
+HUD_READ = re.compile(  # reading the HUD out: a number + boost/clock words, a score, "tied at"
+    _NUM + r"(?:[- ]" + _NUM + r")?\s+(?:minutes?|seconds?|left|boost|on the clock)\b"
+    r"|\bboost (?:at|of|is) " + _NUM + r"|\btied at\b|\b\d+:\d\d\b", re.I)
 COLOR = re.compile(r"\b(you(?:'re| are)|your (?:team|car|side) (?:is|are)?)\s*(?:on\s*)?"
                    r"(?:the\s*)?(blue|orange)\b", re.I)
 SCORE = re.compile(r"\b(\d+|" + "|".join(NUMWORD) + r")\s*(?:-|to|–)\s*(\d+|" +
@@ -683,7 +687,7 @@ def build(session_dir: Path, label_paths: list[Path], *, router_log: Path | None
     gaps4 = quiet_gaps(spans, speech)
     long_gaps = [g for g in gaps4 if g[1] > QUIET_S]
     quiet_lines = [ln for ln in s.lines if ln.speaker == "silence"]
-    hud = [ln for ln in quiet_lines if HUD.search(ln.text) or numbers(ln.text)]
+    hud = [ln for ln in quiet_lines if HUD_READ.search(ln.text) or SCORE.search(ln.text)]
     verdict["C4"] = (None if play_s < QUIET_S or (hud and not long_gaps) else not long_gaps) \
         if spans else None
     res["C4"] = {"play_min": round(play_s / 60, 1), "gaps_over_45s": len(long_gaps),
