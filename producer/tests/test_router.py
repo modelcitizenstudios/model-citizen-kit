@@ -264,6 +264,38 @@ def test_switch_to_ending_needs_yes_and_silence_cancels(tmp_path):
     run(go())
 
 
+def test_timed_out_or_cancelled_confirm_can_be_asked_again_right_away(tmp_path):
+    """Rig's live test (Dec 1): RL, then Ending 3.5 s later, silence, ask again -> must ask, not
+    go silent; and a repeat-limited command answers "One sec." (except clip)."""
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, live=True)
+        try:
+            assert (await r.hear("Nova, switch to rocket league")).status == "acted"
+            clock.t += 3.5                                  # past settle, inside repeat_s
+            rep = await r.hear("Nova, switch to Ending")    # another scene: not rate-limited
+            assert rep.status == "confirm"
+            clock.t += 6                                    # silence: times out
+            rep = await r.hear("Nova, switch to Ending")
+            assert rep.status == "confirm", rep             # asks again, no silent limit
+            rep = await r.hear("Nova, cancel")
+            assert rep.status == "cancelled"
+            rep = await r.hear("Nova, switch to Ending")
+            assert rep.status == "confirm"
+            assert (await r.hear("yes")).status == "acted" and fake.state["scene"] == "Ending"
+            clock.t += 4
+            await r.hear("Nova, skip that")
+            said.clear()
+            rep = await r.hear("Nova, skip that")
+            assert rep.status == "limited" and said == ["One sec."]
+            await r.hear("Nova, clip that")
+            said.clear()
+            rep = await r.hear("Nova, clip that")
+            assert rep.status == "limited" and said == []   # double clip stays quiet
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
 def test_record_start_and_stop_confirms_only_while_live(tmp_path):
     async def go():
         r, fake, host, clock, said = await setup(tmp_path)

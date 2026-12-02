@@ -175,6 +175,12 @@ class _Pending:
     arg: str | None
     until: float
     options: list[str] = field(default_factory=list)
+    key: str = ""                 # the repeat-limit key of the command that asked
+
+
+def _rkey(intent: str, arg: str | None) -> str:
+    """Repeat-limit key: per command, and per target for scene switches (RL then Ending is fine)."""
+    return f"scene:{norm(arg or '')}" if intent == "scene" else intent
 
 
 class Router:
@@ -191,6 +197,7 @@ class Router:
         self.pending: _Pending | None = None
         self.countdown: asyncio.Task | None = None
         self.last: dict[str, float] = {}
+        self._key = ""                      # repeat-limit key of the command being run
         self.settle_until = 0.0
         self.before_brb: str | None = None
         self.undo: tuple[str, str | None, float] | None = None   # (kind, value, at)
@@ -256,6 +263,7 @@ class Router:
         if self.pending and self.now() > self.pending.until:     # silence = cancel
             self._log(Reply(heard="", source="timer", status="cancelled", intent=self.pending.intent,
                             arg=self.pending.arg))
+            self._forget(self.pending)
             self.pending = None
         rest = self._strip_wake(t)
         if rest is None:
@@ -309,8 +317,10 @@ class Router:
                 r.status = "limited"
                 await self._say("One sec.")
                 return
-            if now - self.last.get(intent, -1e9) < self.cfg.repeat_s:
+            if now - self.last.get(_rkey(intent, arg), -1e9) < self.cfg.repeat_s:
                 r.status = "limited"
+                if intent != "clip":        # a double "clip that" is normal; anything else, answer
+                    await self._say("One sec.")
                 return
         if intent == "hands_off":
             self.enabled = False
@@ -318,8 +328,14 @@ class Router:
             r.status = "acted"
             await self._say("Hands off.")
             return
-        self.last[intent] = now
+        self._key = _rkey(intent, arg)
+        self.last[self._key] = now
         await getattr(self, f"_do_{intent}")(r, arg)
+
+    def _forget(self, p: _Pending) -> None:
+        """A confirm that was never given doesn't count toward the repeat limit."""
+        if p.key:
+            self.last.pop(p.key, None)
 
     async def _control(self, r: Reply, intent: str) -> None:
         p = self.pending
@@ -334,6 +350,7 @@ class Router:
                 await self._say("Cancelled. We're staying on.")
                 return
             if p:
+                self._forget(p)
                 self.pending = None
                 r.status = "cancelled"
                 await self._say("Okay, not doing it.")
@@ -350,7 +367,8 @@ class Router:
             await self._say("Say 'end it' to end the stream.")
 
     def _ask(self, kind: str, intent: str, arg: str | None, options: list[str] | None = None) -> None:
-        self.pending = _Pending(kind, intent, arg, self.now() + self.cfg.confirm_s, options or [])
+        self.pending = _Pending(kind, intent, arg, self.now() + self.cfg.confirm_s, options or [],
+                                key=self._key)
 
     async def _fail(self, r: Reply, result: dict) -> None:
         r.status, r.result = "failed", result
