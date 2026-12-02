@@ -319,3 +319,13 @@ def test_replay_of_an_unlabelled_video_does_not_fit_by_chance(tmp_path):
     d = session(tmp_path, [line(T0 + 501.0, "Kickoff.")], ev)
     _, res = build(d, [labels(tmp_path, chance, {"labelled_span": [0, 1000]})])
     assert res["labels"] is None
+
+
+def test_router_acks_in_turns_are_not_commentary(tmp_path):
+    acks = [dict(line(T0 + 20 + 5 * i, "Clipped.", speaker="mike"), handled="router: clip",
+                 row={"kind": "command"}) for i in range(4)]
+    d = session(tmp_path, [line(T0 + 41.5, "One-nil.", "1 0")] + acks, EVENTS)
+    md, res = build(d, [labels(tmp_path, GOALS)])
+    assert res["C6"]["repeats"] == 0
+    assert res["C5"]["router_handled"] == 4 and res["C5"]["mike_turns"] == 0
+    assert "Clipped." not in md.split("## Appendix")[0]

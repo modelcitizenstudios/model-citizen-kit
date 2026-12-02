@@ -182,7 +182,7 @@ def load_session(d: Path, events_path: Path | None = None) -> Session:
         if sp == "mike":
             mike.append(t)
         out = (t.get("out") or "").strip()
-        if not out:
+        if not out or t.get("handled"):   # router acks ("Clipped.") are scored under commands
             continue
         fw = t.get("t_first_word")
         lines.append(Line(wall=float(fw if fw else t.get("ts", 0)), text=out, speaker=sp,
