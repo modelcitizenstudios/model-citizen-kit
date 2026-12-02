@@ -120,7 +120,7 @@ def numbers(text: str, clock_round: bool = False) -> set[int]:
     out = set()
     if clock_round:   # "2:59" may be said as "three minutes"
         for m in re.finditer(r"\b(\d+):(\d\d)\b", text or ""):
-            out.add(int(m[1]) + 1)
+            out.update({int(m[1]) + 1, int(m[2]) // 10 * 10, round(int(m[2]) / 10) * 10})
     for w in WORDS.findall((text or "").lower()):
         n = _num(w)
         if n is not None and w != "one":   # "one" is usually a pronoun ("that one")

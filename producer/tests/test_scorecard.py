@@ -122,7 +122,8 @@ def test_invented_numbers_scores_and_colours_are_flagged(tmp_path):
 
 def test_numbers_helper():
     assert numbers("thirty-three and two to one") == {33, 2}     # "one" is a pronoun
-    assert numbers("clock 2:59", clock_round=True) == {2, 59, 3}
+    assert numbers("clock 2:59", clock_round=True) == {2, 59, 3, 50, 60}
+    assert 30 in numbers("clock 3:34", clock_round=True)        # "three-thirty left"
     assert numbers("abc123 zero") == {0}
 
 
