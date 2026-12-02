@@ -39,6 +39,7 @@ QUIET_S = 45.0          # C4: a remark at least every ~45 s of play
 RATE_MAX_PER_MIN = 4.0  # C6: <= ~1 remark / 15 s
 MIKE_TTFW_S = 3.0       # C5: median first word
 DEAD_AIR_S = 5.0        # C5: no word this long after Mike's last word = dead air
+CONSENSUS_FRAC = 0.6    # share of detector anchors a consensus fit must match
 MISREADS_PER_20 = 1     # C3
 
 # Key moments per game (C2). Everything else labelled is reported but not scored.
@@ -318,11 +319,19 @@ def align(s: Session, lab: Labels, offset: float | None = None) -> tuple[Clock |
     if len(media) >= 3 and abs(statistics.median(media)) < 1.5:
         clk = Clock([(float(e["t"]), float(e["wall"])) for e in s.events if "wall" in e])
         return clk, "replay (detector media time = recording time)", len(media)
+    # a live session is scored only against labels of ITS recording
+    rec = _session_recording(s)
+    vid = str(lab.meta.get("video", ""))
+    if rec and vid and Path(vid).name != rec:
+        return None, f"labels are for {Path(vid).name}, session recorded {rec}", 0
     # 2) live: the host app logged when it started the recording (wall clock at recording t = 0)
     try:
         t0 = json.loads((s.path / "session.json").read_text()).get("record_t0")
     except (OSError, ValueError):
         t0 = None
+    vstart = _name_time(vid)
+    if t0 and vstart is not None and abs(vstart - float(t0)) > 120:
+        return None, "labels are for another recording (file time vs record_t0)", 0
     if t0:
         got = _anchor_matches([(float(e["wall"]), DET2LABEL[e["type"]]) for e in ev], labs,
                               float(t0), tol=6.0)
@@ -345,9 +354,25 @@ def align(s: Session, lab: Labels, offset: float | None = None) -> tuple[Clock |
                                     cand)
                 if len(n) > best[1]:
                     best = (cand + statistics.median(n), len(n))
-    if best[1] >= 3:
+    # a chance fit lines up a handful of goals/kickoffs on any recording: demand most anchors agree
+    if best[1] >= max(3, CONSENSUS_FRAC * len(ev)):
         return Clock.const(best[0]), "detector-anchor consensus (latency measured from detection)", best[1]
     return None, "could not align labels to this session", 0
+
+
+def _session_recording(s: Session) -> str:
+    """File name of the recording this session made (live sessions write recording.txt)."""
+    try:
+        return Path((s.path / "recording.txt").read_text().strip()).name
+    except OSError:
+        return ""
+
+
+def _name_time(video: str) -> float | None:
+    m = re.search(r"(\d{4}-\d\d-\d\d) (\d\d)-(\d\d)-(\d\d)", video)
+    if not m:
+        return None
+    return datetime.strptime(f"{m[1]} {m[2]}:{m[3]}:{m[4]}", "%Y-%m-%d %H:%M:%S").timestamp()
 
 
 def pick_labels(s: Session, paths: list[Path], offset: float | None):

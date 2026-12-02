@@ -283,3 +283,39 @@ def test_live_session_prefers_record_t0(tmp_path):
     md, res = build(d, [lab])
     assert res["alignment"].startswith("session.json record_t0")
     assert res["C2"]["hit_le_3s"] == 1
+
+
+def test_live_session_only_takes_labels_of_its_own_recording(tmp_path):
+    start = datetime(2026, 12, 2, 11, 5, 0).timestamp()
+    live = [dict(det(1, 0, "kickoff"), t=5000.0 + 10.2, wall=start + 10.6),
+            dict(det(2, 0, "goal_for"), t=5000.0 + 40.4, wall=start + 40.9)]
+    d = session(tmp_path, [line(start + 42.0, "One-nil!", "score 1 0", ev=live[1])], live)
+    (d / "session.json").write_text(json.dumps({"record_t0": start, "started": start}))
+    (d / "recording.txt").write_text("/m/2026-12-02 11-05-00.mov\n")
+    yesterday = labels(tmp_path, GOALS[:2], {"video": "/m/2026-12-01 20-12-29.mov"}, name="C.jsonl")
+    _, res = build(d, [yesterday])
+    assert res["labels"] is None and res["verdict"]["C2"] is None
+    own = labels(tmp_path, GOALS[:2], {"video": "/m/2026-12-02 11-05-00.mov"}, name="G1.jsonl")
+    _, res = build(d, [yesterday, own])
+    assert res["labels"].endswith("G1.jsonl") and res["C2"]["hit_le_3s"] == 1
+
+
+def test_record_t0_ignores_labels_whose_file_time_is_another_recording(tmp_path):
+    start = datetime(2026, 12, 2, 11, 5, 0).timestamp()
+    live = [dict(det(1, 0, "kickoff"), t=5000.0 + 10.2, wall=start + 10.6)]
+    d = session(tmp_path, [line(start + 12.0, "Here we go.")], live)
+    (d / "session.json").write_text(json.dumps({"record_t0": start, "started": start}))
+    other = labels(tmp_path, GOALS, {"video": "/m/2026-12-01 20-12-29.mov"})
+    _, res = build(d, [other])
+    assert res["labels"] is None
+
+
+def test_replay_of_an_unlabelled_video_does_not_fit_by_chance(tmp_path):
+    # 10 detector anchors; only 3 happen to line up with the label file at one offset
+    ts = [500.0, 530.0, 560.0, 610.0, 655.0, 700.0, 745.0, 790.0, 860.0, 905.0]
+    ev = [det(i, t, "kickoff") for i, t in enumerate(ts)]
+    chance = [{"t": t - 490.0, "type": "kickoff", "data": {}} for t in ts[:3]] + \
+             [{"t": 400.0 + 37 * i, "type": "kickoff", "data": {}} for i in range(5)]
+    d = session(tmp_path, [line(T0 + 501.0, "Kickoff.")], ev)
+    _, res = build(d, [labels(tmp_path, chance, {"labelled_span": [0, 1000]})])
+    assert res["labels"] is None
