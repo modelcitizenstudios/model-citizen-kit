@@ -86,6 +86,29 @@ async def _router_loop(cfg, jsonl: bool) -> int:
     return 0
 
 
+def _scorecard(a) -> int:
+    from pathlib import Path
+
+    from .scorecard import build as build_card
+    d = Path(a.session).expanduser()
+    if not (d / "turns.jsonl").exists():
+        print(f"no turns.jsonl in {d}", file=sys.stderr)
+        return 2
+    md, res = build_card(d, [Path(p).expanduser() for p in a.labels],
+                         router_log=Path(a.router_log).expanduser() if a.router_log else None,
+                         events_path=Path(a.events).expanduser() if a.events else None,
+                         offset=a.offset, game=a.game)
+    if a.out:
+        out = Path(a.out).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md)
+        out.with_suffix(".json").write_text(json.dumps(res, indent=1, default=str) + "\n")
+        print(f"wrote {out}")
+    else:
+        print(md)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mc-producer")
     ap.add_argument("--config")
@@ -114,7 +137,19 @@ def main(argv: list[str] | None = None) -> int:
     rt = sub.add_parser("router", help="voice command router: type what the host says, or --jsonl on stdin")
     rt.add_argument("--jsonl", action="store_true",
                     help='read {"text", "source"} lines, write one JSON reply per line (+ {"say"} lines)')
+    gs = sub.add_parser("scorecard", help="independent gate scorecard (C1-C7 + commands) for a "
+                        "co-host session dir; no OBS")
+    gs.add_argument("session", help="session dir with turns.jsonl, events.jsonl, timestamps.csv")
+    gs.add_argument("--labels", action="append", default=[], metavar="JSONL",
+                    help="hand labels (repeatable; the one that lines up with the session is used)")
+    gs.add_argument("--router-log", help="default: ~/.model-citizen-producer/router-<day>.jsonl")
+    gs.add_argument("--events", help="detector event log (default: <session>/events.jsonl)")
+    gs.add_argument("--offset", type=float, help="wall clock = label t + OFFSET (skip auto-align)")
+    gs.add_argument("--game", choices=["rl", "gta"], default="rl")
+    gs.add_argument("--out", help="write the markdown here (and <out>.json) instead of stdout")
     a = ap.parse_args(argv)
+    if a.cmd == "scorecard":
+        return _scorecard(a)
     cfg = load(a.config)
     if a.cmd == "router":
         return asyncio.run(_router_loop(cfg, a.jsonl))

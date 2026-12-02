@@ -60,6 +60,7 @@ uv run mc-producer record-start           # refuses on a red preflight; --ack <c
 uv run mc-producer marker "great save"
 uv run mc-producer stream-stop --yes
 uv run mc-producer router                # type voice commands (see Voice commands)
+uv run mc-producer scorecard SESSION_DIR --labels labels.jsonl   # gate scorecard (no OBS)
 ```
 Exit code 0 means ready or healthy, 1 means at least one fail.
 
@@ -112,6 +113,24 @@ if reply.status == "not_command":
     ...  # normal conversation
 ```
 Try it by typing: `uv run mc-producer router` (start a line with `@game_audio ` to send it from another source). Another process can drive it over stdio: `mc-producer router --jsonl` reads `{"text", "source"}` lines and writes one JSON reply per line plus `{"say"}` lines. Config: the `[router]` table in `examples/producer.toml`.
+
+## Score a co-host session (gate scorecard)
+`mc-producer scorecard <session dir> --labels labels.jsonl [--out card.md]` scores a recorded co-host commentary session against hand labels made by someone who watched the recording. Ground truth is the labels, never the co-host app's own detector. No OBS needed.
+
+It reads the session's `turns.jsonl` (every line the co-host said, with first-word time and the facts it was given), the detector's `events.jsonl`, `timestamps.csv`, `barge.json`, and the router's action log, then writes one markdown section per gate line:
+
+| Line | Measured |
+|---|---|
+| C1 sees the game | detector recall vs labels; ≥1 fps when the log has `stats` rows |
+| C2 calls moments | each labelled key moment: hit (first word ≤ 3 s), late (≤ 10 s), missed, wrong (e.g. goal for vs against) |
+| C3 accurate | flags numbers it wasn't given, scores and team colours that disagree with the labels |
+| C4 quiet-time colour | longest stretch of play with nobody talking (bar 45 s), HUD read-outs |
+| C5 conversation | the host's turns: median first word, dead air, repeated questions, yields |
+| C6 rate + taste | remarks per minute, repeated lines, family mentions |
+| C7 on stream | voice-page acks, on-air flags, plus the reviewer's checks from the label meta |
+| Commands | router entries from this session's mic: fired, correct vs `command` labels, false fires, any non-host source |
+
+Each line is PASS, FAIL or REVIEW (the logs can't settle it). Automatic flags go to the reviewer; they are not a verdict. Labels are JSONL in recording seconds: a `meta` row (`video`, `labelled_span`, `mike_team` spans with `team` and `scoreboard_side`, optional `c7`), then rows like `{"t": 87.9, "type": "goal", "data": {"team": "orange", "score_left": 1, "score_right": 0}}` or `{"t": 312.0, "type": "command", "data": {"intent": "clip"}}`. Replays of a recording align by the detector's media time; live sessions by the OBS recording file name. `--offset` overrides both. Pass several `--labels` files and the one that lines up is used.
 
 ## Pair it with (free, run inside OBS)
 - **Mic-Check** (Lua script): alarms when the mic mute state doesn't match the scene
