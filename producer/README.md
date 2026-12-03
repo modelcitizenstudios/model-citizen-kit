@@ -82,25 +82,30 @@ Copy `examples/producer.toml` to `producer/producer.toml` (gitignored), or point
 | `clip_marker` | `label` | OBS record chapter where supported (OBS 30.2+, Hybrid MP4 or Hybrid MOV) + a line in `markers.jsonl` beside your recordings |
 
 ## Voice commands (router)
-Your co-host can act as the producer: the host says "Producer, clip that" and it happens. `mcproducer.router` takes speech-to-text from **the host's mic only** and maps it to a fixed list. New, not yet tested on a live setup.
+Your co-host can act as the producer: the host says "clip that" and it happens. `mcproducer.router` takes speech-to-text from **the host's mic only** and maps it to a fixed list in three tiers. Everyday commands need no wake word, and anything that ends or stops something needs the wake word and a confirm. Tested live on OBS without streaming; the no-wake-word tiers are new and haven't run live yet.
 
-| Say (after the wake word) | Does | Confirm |
-|---|---|---|
-| "clip that" / "mark that" | `clip_marker` | no |
-| "BRB" / "put up the BRB screen" | BRB scene (+ co-host mute hook) | no |
-| "we're back" | the scene before BRB (asks if it doesn't know) | no |
-| "mute" / "go quiet" / "unmute" | your co-host app's mute hook (its own voice only) | no |
-| "switch to <scene>" | `scene_switch` from `voice_scenes` + `scene_aliases` | end scene only |
-| "how's the stream?" | one line from `health`, only numbers it returned | no |
-| "skip that" | your co-host app's skip-shoutout hook | no |
-| "start / stop recording" | `record_start` (refuses on a red preflight and names it) / `record_stop` | stop, while live |
-| "end the stream" | end scene, 10 s countdown, `stream_stop` | two steps: "say 'end it'"; "cancel" stops the countdown |
+| Tier | Say | Does | Wake word | Confirm / undo |
+|---|---|---|---|---|
+| 1 | "clip that" / "mark that" | `clip_marker` | no | — |
+| 1 | "BRB" / "be right back" | BRB scene (+ co-host mute hook) | no | "undo" |
+| 1 | "we're back" | the scene before BRB (only while BRB is up) | no | — |
+| 1 | "stop talking" / "you can talk" | your co-host app's mute / unmute hook (its own voice only) | no | — |
+| 2 | "switch to <scene>" | `scene_switch` from `voice_scenes` + `scene_aliases` (one exact match) | no | "undo" |
+| 2 | "start recording" | `record_start` (refuses on a red preflight and names it) | no | "undo" stops it |
+| 2 | "pause stream" | BRB scene + co-host mute (the stream keeps running) | no | "undo" |
+| 3 | "end the stream" | end scene, 10 s countdown, `stream_stop` | yes | two steps: "say 'end it'"; "cancel" stops the countdown |
+| 3 | "stop recording" | `record_stop` | yes | "yes", while live |
+| 3 | "hands off" | turns commands off until `hands_on()` | yes | — |
+| — | "switch to <end scene>", "how's the stream?", "skip that", "mute" / "unmute", "put up the BRB screen" | as named | yes | end scene: "yes" |
 
-- **Sources:** only `source="host_mic"` acts. Game audio, chat and the co-host's own voice never do; pass every line the co-host speaks to `heard_self()` so mic bleed can't fire a command.
-- **No wake word, no command.** A bare "yes", "end it" or "cancel" counts only as the answer to a question the router just asked. Silence for `confirm_s` = cancel.
+- **Tier 1** fires when the phrase is the whole line or starts a short one (5 words or fewer) that isn't a question. "Clip that!" and "okay clip that please" fire; "did you clip that last night?" and "should we clip that one" don't.
+- **Tier 2** fires only when the whole line is the command, and a scene only when the name matches exactly one voice scene. A bare "undo" / "undo that" / "cancel that" reverses it within `undo_s`.
+- **Everything works with the wake word too** ("Producer, clip that"). Set `open_commands = false` to require it for every command.
+- **Sources:** only `source="host_mic"` acts. Game audio, chat and the co-host's own voice never do; pass every line the co-host speaks to `heard_self()` so mic bleed of its own voice can't fire a command. Tier 1 and 2 trust that the host's mic doesn't pick up game audio: use headphones, or `open_commands = false`.
+- **Answers:** a bare "yes", "end it" or "cancel" counts only as the answer to a question the router just asked. Silence for `confirm_s` = cancel.
 - **Phrases first.** If a line has a command word but no exact phrase, an optional classifier you supply (`make_classifier(your_fast_model)`) may pick from the same list or `none`. Lines without a command word come back `not_command`: that's conversation, hand it to your co-host as usual.
 - **Never by voice:** go live, the mic, the stream key, OBS settings. There is no code path for them, and the OBS guard refuses them anyway.
-- "cancel" / "undo" reverses the last scene or mute change; "hands off" turns commands off until `hands_on()` (mute and cancel still work). Same command at most once per 10 s; nothing for 3 s after a voice scene change.
+- "cancel" / "undo" reverses the last scene, BRB, mute or recording start; "hands off" turns commands off until `hands_on()` (mute and cancel still work). Same command at most once per 10 s; nothing for 3 s after a voice scene change.
 - Every command is logged to `~/.model-citizen-producer/router-YYYYMMDD.jsonl` (and `on_log`).
 
 ```python

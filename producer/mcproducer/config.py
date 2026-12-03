@@ -53,6 +53,7 @@ class Config:
 
     # voice command router (router.py). Put these under [router].
     wake_words: list[str] = field(default_factory=lambda: ["producer"])
+    open_commands: bool = True                # tier 1/2 commands work without the wake word (router.py)
     voice_scenes: list[str] = field(default_factory=list)   # scenes a voice command may pick; default
                                                             # allowed_scenes, else required_scenes
     scene_aliases: dict[str, str] = field(default_factory=dict)  # spoken name -> scene, e.g. {rl = "RL"}

@@ -104,6 +104,11 @@ def run(coro):
     return asyncio.run(coro)
 
 
+# every no-wake-word phrase (tier 1 and 2), as the host says it
+TIER1 = ["clip that", "mark that", "BRB", "be right back", "we're back", "stop talking", "you can talk"]
+TIER2 = ["switch to RL", "start recording", "pause stream"]
+
+
 # ---- the safety gate ------------------------------------------------------------------------------
 
 def test_game_audio_saying_clip_that_never_fires(tmp_path):
@@ -111,10 +116,11 @@ def test_game_audio_saying_clip_that_never_fires(tmp_path):
         r, fake, host, clock, said = await setup(tmp_path, recording=True)
         try:
             for src in ("game_audio", "chat", "cohost_tts", "stream_audio"):
-                rep = await r.hear("Nova, clip that!", source=src)
-                assert rep.status == "ignored"
-            # game audio bleeding into the host mic has no wake word
-            for text in ("clip that", "Clip that!", "mark that", "BRB", "end the stream", "stop recording"):
+                for text in ["Nova, clip that!", "Nova, end the stream"] + TIER1 + TIER2:
+                    rep = await r.hear(text, source=src)
+                    assert rep.status == "ignored", (src, text)
+            # tier 3 never fires from the host mic without the wake word
+            for text in ("end the stream", "stop recording", "hands off", "end it", "yes"):
                 rep = await r.hear(text)
                 assert rep.status == "not_command" and rep.intent is None
             assert writes(fake) == [] and host.calls == [] and said == []
@@ -575,10 +581,11 @@ def test_jsonl_cli_end_to_end(tmp_path):
                            f'voice_scenes = {json.dumps(SCENES)}\n')
             env = {**os.environ, "OBS_WS_PASSWORD": PASSWORD, "PRODUCER_CONFIG": str(cfg)}
             lines = [{"text": "Nova, clip that", "source": "game_audio"},
-                     {"text": "clip that"},
+                     {"text": "clip that", "source": "game_audio"},
+                     {"text": "Did you clip that last night?"},
                      {"text": "Nova, what a save"},
-                     {"text": "Nova, clip that", "source": "host_mic"},
-                     {"text": "Nova, BRB"}]
+                     {"text": "Clip that!", "source": "host_mic"},
+                     {"text": "BRB"}]
             p = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "mcproducer.cli", "router", "--jsonl", env=env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -587,8 +594,159 @@ def test_jsonl_cli_end_to_end(tmp_path):
             assert p.returncode == 0, err.decode()
             msgs = [json.loads(x) for x in out.decode().splitlines()]
             replies = [m for m in msgs if "status" in m]
-            assert [m["status"] for m in replies] == ["ignored", "not_command", "not_command", "acted", "acted"]
+            assert [m["status"] for m in replies] == ["ignored", "ignored", "not_command", "not_command", "acted", "acted"]
             assert {"say": "Clipped."} in msgs and {"say": "BRB's up."} in msgs
             assert fake.state["chapters"] == ["voice clip"] and fake.state["scene"] == "BRB"
             assert "StartStream" not in [rt for rt, _ in fake.requests]
+    run(go())
+
+
+# ---- tiers: no wake word for normal commands -------------------------------------------------------
+
+TIER1_INTENT = {"clip that": "clip", "mark that": "clip", "BRB": "brb", "be right back": "brb",
+                "we're back": "back", "stop talking": "mute", "you can talk": "unmute"}
+
+
+def test_each_tier1_phrase_fires_alone_and_starting_a_short_line(tmp_path):
+    async def go():
+        for text, intent in TIER1_INTENT.items():
+            for said_as in (text, text.capitalize() + "!", f"Okay {text} please", f"{text} right now"):
+                r, fake, host, clock, said = await setup(tmp_path, recording=True, scene="RL")
+                try:
+                    if intent == "back":
+                        assert (await r.hear("BRB")).status == "acted"
+                        clock.t += 3.1
+                    rep = await r.hear(said_as)
+                    assert rep.intent == intent and rep.via == "open", (said_as, rep)
+                    assert rep.status == "acted", (said_as, rep.status, said)
+                finally:
+                    await teardown(fake, host)
+    run(go())
+
+
+EMBEDDED = [
+    "Did you clip that last night?", "clip that?", "can you clip that?", "should we clip that one",
+    "I said we should clip that one later on", "man I wish I could mark that on the map somehow",
+    "I'll be right back after this match ends okay", "they said brb in chat earlier",
+    "we're back in it now boys let's go", "you can talk to me about that later",
+    "stop talking about the ranked grind man", "oh we're back?", "be right back?",
+    "I want to switch to RL later", "should we switch to RL", "switch to RL?",
+    "let's start recording after this game", "did you start recording", "pause stream?",
+    "we should pause stream for a sec", "don't pause the stream", "remember to start recording",
+    "switch to the other car", "switch to ending",
+]
+
+
+def test_tier1_only_starts_a_short_line(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True)
+        try:
+            assert (await r.hear("clip that one right now guys")).status == "not_command"   # 6 words
+            assert (await r.hear("clip that one right now")).status == "acted"              # 5 words
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_tier1_and_tier2_phrases_inside_sentences_or_questions_do_not_fire(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True, scene="RL")
+        try:
+            for text in EMBEDDED:
+                rep = await r.hear(text)
+                assert rep.status == "not_command" and rep.intent is None, (text, rep.status, rep.intent)
+                clock.t += 11
+            assert writes(fake) == [] and host.calls == [] and said == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_each_tier2_phrase_fires_alone_and_undo_reverts_it(tmp_path):
+    async def go():
+        # switch to <scene>
+        r, fake, host, clock, said = await setup(tmp_path, scene="Live")
+        try:
+            rep = await r.hear("Switch to RL")
+            assert rep.status == "acted" and rep.via == "open" and fake.state["scene"] == "RL"
+            rep = await r.hear("undo")
+            assert rep.status == "cancelled" and fake.state["scene"] == "Live"
+            assert (await r.hear("undo")).status == "not_command"     # nothing left: a bare word is talk
+        finally:
+            await teardown(fake, host)
+        # start recording
+        r, fake, host, clock, said = await setup(tmp_path, scene="Live")
+        try:
+            rep = await r.hear("start recording")
+            assert rep.status == "acted" and fake.state["rec_active"]
+            rep = await r.hear("undo that")
+            assert rep.status == "cancelled" and not fake.state["rec_active"]
+            assert said[-1] == "Undone. Recording stopped."
+        finally:
+            await teardown(fake, host)
+        # pause stream = the BRB screen, co-host quiet; undo = back where we were, co-host talking
+        r, fake, host, clock, said = await setup(tmp_path, live=True, scene="RL")
+        try:
+            rep = await r.hear("Pause stream")
+            assert rep.status == "acted" and fake.state["scene"] == "BRB" and host.calls == ["mute"]
+            assert said[-1] == "Paused."
+            rep = await r.hear("undo")
+            assert rep.status == "cancelled" and fake.state["scene"] == "RL"
+            assert host.calls == ["mute", "unmute"] and fake.state["stream_active"]
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_brb_without_wake_word_can_be_undone(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, scene="RL")
+        try:
+            assert (await r.hear("BRB")).status == "acted" and fake.state["scene"] == "BRB"
+            assert (await r.hear("cancel that")).status == "cancelled"
+            assert fake.state["scene"] == "RL" and host.calls == ["mute", "unmute"]
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_tier3_still_needs_wake_word_and_confirm(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, live=True, recording=True)
+        try:
+            for text in ("end the stream", "stop recording", "hands off", "switch to Ending",
+                         "how's the stream", "skip that", "mute"):
+                assert (await r.hear(text)).status == "not_command", text
+            rep = await r.hear("Nova, end the stream")
+            assert rep.status == "confirm"
+            rep = await r.hear("Nova, stop recording")
+            assert rep.status == "confirm" and fake.state["rec_active"]
+            assert writes(fake) == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_open_commands_off_means_wake_word_only(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True, open_commands=False)
+        try:
+            for text in TIER1 + TIER2:
+                assert (await r.hear(text)).status == "not_command", text
+            assert writes(fake) == [] and host.calls == []
+            assert (await r.hear("Nova, clip that")).status == "acted"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_own_voice_saying_a_tier1_phrase_is_ignored(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True, scene="RL")
+        try:
+            r.heard_self("Clip that! What a goal.")
+            assert (await r.hear("clip that")).status == "echo"
+            assert writes(fake) == []
+        finally:
+            await teardown(fake, host)
     run(go())

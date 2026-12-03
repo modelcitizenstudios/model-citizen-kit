@@ -30,7 +30,8 @@ record_verify_s = 2.0          # after record_start, seconds to watch the timeco
 
 [router]
 # Voice commands from the host's mic (mc-producer router, or import mcproducer.router).
-wake_words = ["producer"]      # what the host says first: "Producer, clip that"
+wake_words = ["producer"]      # for tier 3 (end the stream, stop recording, hands off) and the rest
+open_commands = true           # tier 1/2 ("clip that", "BRB", "switch to RL", ...) work without it
 voice_scenes = []              # scenes a voice command may pick; empty = allowed_scenes, else required_scenes
 scene_aliases = {}             # spoken name -> scene, e.g. { "rocket league" = "RL" }
 brb_scene = "BRB"

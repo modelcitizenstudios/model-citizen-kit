@@ -9,8 +9,17 @@ Rules (all enforced here, none left to a model):
   * Only source="host_mic" can trigger anything. Game audio, chat and the co-host's own speech are
     ignored; call heard_self(line) with every line the co-host speaks so mic bleed of her own voice
     can't fire a command.
-  * A command starts with a wake word ("Producer, ..."). Without one, only a bare yes / "end it" /
-    cancel answering a question the router just asked counts.
+  * Three tiers (open_commands = true, the default):
+      1. No wake word: "clip that", "mark that", "BRB", "we're back", "stop talking", "you can talk".
+         They fire when the phrase is the whole utterance or starts a short one (<= 5 words) that
+         isn't a question. "Did you clip that last night?" does nothing.
+      2. No wake word, undoable: "switch to <scene>", "start recording", "pause stream" (the BRB
+         screen). Only as the whole utterance, and a scene only if the name matches exactly one.
+         A bare "undo" reverses it.
+      3. Wake word + confirm: end the stream, stop recording, hands off. Every other command (health,
+         skip, mute, poll, the end scene) also needs the wake word. A bare yes / "end it" / cancel
+         counts only as the answer to a question the router just asked.
+    open_commands = false: every command needs the wake word.
   * Fixed list. Phrases are matched first. Only when a phrase is close but not exact (it contains a
     command word) is the optional classifier asked, and it can only pick from the same list or "none".
   * Never: go live, the mic, the stream key, OBS settings. There is no code path to them here, and the
@@ -42,7 +51,7 @@ from .obs import OBSError
 HOST = "host_mic"
 
 # the fixed list. Anything not here can't happen by voice.
-COMMANDS = ("clip", "brb", "back", "mute", "unmute", "scene", "health", "skip",
+COMMANDS = ("clip", "brb", "pause", "back", "mute", "unmute", "scene", "health", "skip",
             "record_start", "record_stop", "end_stream", "poll")
 NEVER = ("stream_start", "go_live", "mic", "stream_key", "settings")
 EXEMPT = {"mute", "unmute", "cancel", "confirm", "end_it", "hands_off", "health"}  # no repeat/settle limits
@@ -59,7 +68,8 @@ PHRASES: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
     (r"^(brb|b r b|be right back|(put up|show) (the |my )?brb( screen| scene)?|brb (screen|scene))$", "brb"),
     (r"^(we'?re|we are|were) back$", "back"),
     (r"^(unmute|unmute yourself|you can talk( again)?)$", "unmute"),
-    (r"^(mute|mute yourself|go quiet|quiet|be quiet)$", "mute"),
+    (r"^(mute|mute yourself|go quiet|quiet|be quiet|stop talking)$", "mute"),
+    (r"^pause (the )?(stream|show)$", "pause"),
     (r"^((how'?s|how is) the stream( doing| looking)?|stream (health|check))$", "health"),
     (r"^(skip (that|it|this)( one| shoutout)?|skip the shoutout)$", "skip"),
     (r"^(start|begin) (the )?recording$", "record_start"),
@@ -73,6 +83,24 @@ PHRASES: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
     (r"^(yes|yeah|yep|yup|do it|confirm|yes please)$", "confirm"),
     (r"^end it$", "end_it"),
 ]]
+
+
+# tier 1: no wake word, the phrase starts a short utterance
+OPEN_MAX_WORDS = 5
+TIER1: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
+    (r"^(clip|mark) (that|it|this)\b", "clip"),
+    (r"^(brb|b r b|be right back)\b", "brb"),
+    (r"^(we'?re|we are) back\b", "back"),
+    (r"^stop talking\b", "mute"),
+    (r"^you can talk\b", "unmute"),
+]]
+# tier 2: no wake word, the whole utterance, undoable
+TIER2: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
+    (r"^(switch|cut)( over)? to (?P<scene>.+?)( scene)?$", "scene"),
+    (r"^(start|begin) (the )?recording$", "record_start"),
+    (r"^pause (the )?(stream|show)$", "pause"),
+]]
+OPEN_UNDO = re.compile(r"^(undo|undo that|cancel that)$")
 
 
 def norm(text: str) -> str:
@@ -97,7 +125,8 @@ def classify_prompt(text: str, scenes: list[str]) -> str:
     return ("A streamer said this to their co-host. If it is one of these producer commands, answer with "
             "the label only. If it is conversation, a question, or you are not sure, answer none.\n"
             f"Labels: {', '.join(labels)}\n"
-            "clip = mark this moment; brb = put up the be-right-back screen; back = return from the break; "
+            "clip = mark this moment; brb = put up the be-right-back screen; pause = pause the stream "
+            "(same screen); back = return from the break; "
             "mute/unmute = the co-host's own voice; health = how the stream is doing; skip = skip the current "
             "shoutout; record_start/record_stop = recording; end_stream = end the stream; poll = start a poll.\n"
             f"Said: {text!r}\nLabel:")
@@ -248,6 +277,37 @@ class Router:
                 return rest[len(w):].strip()
         return None
 
+    def _open(self, t: str, raw: str) -> tuple[str | None, str | None]:
+        """Tier 1 / tier 2 match without a wake word. Anything doubtful is conversation."""
+        if not self.cfg.open_commands or "?" in raw:
+            return None, None
+        words = t.split()
+        i = 0
+        while i < len(words) and i < 2 and words[i] in _FILLER:
+            i += 1
+        u = _POLITE.sub("", " ".join(words[i:])).strip()
+        if not u:
+            return None, None
+        if OPEN_UNDO.match(u):
+            fresh = self.undo and self.now() - self.undo[2] <= self.cfg.undo_s
+            return ("cancel", None) if fresh else (None, None)
+        if len(u.split()) <= OPEN_MAX_WORDS:
+            for rx, intent in TIER1:
+                if rx.match(u):
+                    if intent == "back" and not self.before_brb:
+                        return None, None          # "we're back in it!" mid-game: no BRB is up
+                    return intent, None
+        for rx, intent in TIER2:
+            m = rx.match(u)
+            if m:
+                if intent != "scene":
+                    return intent, None
+                hits = self._resolve(m["scene"])
+                if len(hits) == 1 and hits[0] != self.cfg.end_scene:
+                    return "scene", hits[0]
+                return None, None
+        return None, None
+
     def _is_echo(self, t: str) -> bool:
         now = self.now()
         return any(now - a < 10 and t and (t in s or s in t) for a, s in self.self_lines if s)
@@ -267,14 +327,19 @@ class Router:
             self.pending = None
         rest = self._strip_wake(t)
         if rest is None:
-            # no wake word: only an answer to a question we just asked counts
+            # no wake word: an answer to a question we just asked ...
             if self.pending or self.countdown:
                 intent, arg = _match(t)
                 if self.pending and self.pending.kind == "ask_scene" and not intent:
                     intent, arg = "scene", t
                 if intent in ("confirm", "end_it", "cancel", "scene"):
                     r.via = "phrase"
-                    await self._dispatch(r, intent, arg)
+                    return await self._dispatch(r, intent, arg)
+            # ... or a tier 1 / tier 2 command
+            intent, arg = self._open(t, r.heard)
+            if intent:
+                r.via = "open"
+                await self._dispatch(r, intent, arg)
             return
         if not rest:
             return
@@ -430,11 +495,18 @@ class Router:
         if prev and prev != scene:
             self.undo = ("scene", prev, self.now())
 
-    async def _do_brb(self, r: Reply, _arg) -> None:
-        await self._scene_to(r, self.cfg.brb_scene, "BRB's up.", remember_brb=True)
-        if r.status == "acted" and self.hooks:
+    async def _do_brb(self, r: Reply, _arg, ack: str = "BRB's up.") -> None:
+        await self._scene_to(r, self.cfg.brb_scene, ack, remember_brb=True)
+        if r.status != "acted":
+            return
+        if self.hooks:
             res = await self.hooks.call("mute")       # the co-host goes quiet on the break
             self.muted_for_brb = bool(res.get("ok"))
+        if self.before_brb:
+            self.undo = ("brb", self.before_brb, self.now())
+
+    async def _do_pause(self, r: Reply, _arg) -> None:
+        await self._do_brb(r, None, "Paused.")
 
     async def _do_back(self, r: Reply, _arg) -> None:
         target = self.before_brb
@@ -523,6 +595,8 @@ class Router:
             r.status = "acted"
             if res.get("already_recording"):
                 await self._say("Already recording.")
+            else:
+                self.undo = ("record", None, self.now())
         elif res.get("fails"):
             r.status = "refused"
             await self._say("Can't. Preflight: " + ", ".join(f.replace("_", " ") for f in res["fails"]) + ".")
@@ -609,12 +683,24 @@ class Router:
         self.undo = None
         kind, value, _ = u
         r.status, r.arg = "cancelled", kind
-        if kind == "scene":
+        if kind in ("scene", "brb"):
             await self._say("Undone.")
             res = await self._switch(value)
             r.result = res
             if not res.get("ok"):
-                await self._fail(r, res)
+                return await self._fail(r, res)
+            if kind == "brb":
+                self.before_brb = None
+                if self.hooks and self.muted_for_brb:
+                    await self.hooks.call("unmute")
+                self.muted_for_brb = False
+            return
+        if kind == "record":
+            res = await actions.record_stop(self.cfg)
+            r.result = res
+            if not res.get("ok"):
+                return await self._fail(r, res)
+            await self._say("Undone. Recording stopped.")
             return
         if self.hooks:
             res = await self.hooks.call("unmute" if kind == "mute" else "mute")
