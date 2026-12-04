@@ -43,7 +43,7 @@ class FakeHost:
 
     async def __aenter__(self):
         app = web.Application()
-        for name in ("mute", "unmute", "skip"):
+        for name in ("mute", "unmute", "skip", "quiet", "talk"):
             app.router.add_post(f"/api/{name}", self._h(name))
         self.runner = web.AppRunner(app)
         await self.runner.setup()
@@ -65,7 +65,8 @@ class FakeHost:
 
     def hooks(self):
         return HttpHooks(f"http://127.0.0.1:{self.port}", str(self.token_file), "X-Token",
-                         {"mute": "/api/mute", "unmute": "/api/unmute", "skip": "/api/skip"})
+                         {"mute": "/api/mute", "unmute": "/api/unmute", "skip": "/api/skip",
+                          "quiet": "/api/quiet", "talk": "/api/talk"})
 
 
 def cfg_for(fake, **kw) -> Config:
@@ -604,7 +605,7 @@ def test_jsonl_cli_end_to_end(tmp_path):
 # ---- tiers: no wake word for normal commands -------------------------------------------------------
 
 TIER1_INTENT = {"clip that": "clip", "mark that": "clip", "BRB": "brb", "be right back": "brb",
-                "we're back": "back", "stop talking": "mute", "you can talk": "unmute"}
+                "we're back": "back", "stop talking": "quiet", "you can talk": "talk"}
 
 
 def test_each_tier1_phrase_fires_alone_and_starting_a_short_line(tmp_path):
@@ -747,6 +748,47 @@ def test_own_voice_saying_a_tier1_phrase_is_ignored(tmp_path):
             r.heard_self("Clip that! What a goal.")
             assert (await r.hear("clip that")).status == "echo"
             assert writes(fake) == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_stop_talking_is_a_mute_by_default(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path)
+        try:
+            assert (await r.hear("stop talking")).status == "acted" and host.calls == ["mute"]
+            assert (await r.hear("you can talk")).status == "acted" and host.calls == ["mute", "unmute"]
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_quiet_mode_keeps_big_calls_and_undoes(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, quiet_mode=True)
+        try:
+            rep = await r.hear("Stop talking")
+            assert rep.status == "acted" and rep.intent == "quiet" and host.calls == ["quiet"]
+            assert said[-1] == "Big calls only."
+            assert (await r.hear("undo")).status == "cancelled" and host.calls == ["quiet", "talk"]
+            await r.hear("stop talking")
+            assert (await r.hear("you can talk again")).status == "acted"
+            assert host.calls == ["quiet", "talk", "quiet", "talk"]
+            assert (await r.hear("Nova, mute")).status == "acted" and host.calls[-1] == "mute"   # hard mute still there
+            assert (await r.hear("Nova, hands off")).status == "acted"
+            assert (await r.hear("stop talking")).status == "acted" and host.calls[-1] == "quiet"
+            assert writes(fake) == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_pause_stream_stays_a_hard_mute_with_quiet_mode_on(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, live=True, scene="RL", quiet_mode=True)
+        try:
+            assert (await r.hear("pause stream")).status == "acted" and host.calls == ["mute"]
         finally:
             await teardown(fake, host)
     run(go())

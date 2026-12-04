@@ -47,3 +47,6 @@ countdown_s = 10.0             # end-the-stream countdown ("cancel" stops it)
 # hook_mute_path = "/api/mute"
 # hook_unmute_path = "/api/unmute"
 # hook_skip_path = "/api/shoutout/skip"
+quiet_mode = false             # true: "stop talking" / "you can talk" call these (co-host keeps big calls)
+# hook_quiet_path = "/api/quiet"
+# hook_talk_path = "/api/talk"

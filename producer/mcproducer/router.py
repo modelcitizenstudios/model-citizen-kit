@@ -11,6 +11,8 @@ Rules (all enforced here, none left to a model):
     can't fire a command.
   * Three tiers (open_commands = true, the default):
       1. No wake word: "clip that", "mark that", "BRB", "we're back", "stop talking", "you can talk".
+         "Stop talking" / "you can talk" use the host app's quiet mode when quiet_mode = true (the
+         co-host keeps one-word big calls), else they mute / unmute.
          They fire when the phrase is the whole utterance or starts a short one (<= 5 words) that
          isn't a question. "Did you clip that last night?" does nothing.
       2. No wake word, undoable: "switch to <scene>", "start recording", "pause stream" (the BRB
@@ -51,11 +53,11 @@ from .obs import OBSError
 HOST = "host_mic"
 
 # the fixed list. Anything not here can't happen by voice.
-COMMANDS = ("clip", "brb", "pause", "back", "mute", "unmute", "scene", "health", "skip",
+COMMANDS = ("clip", "brb", "pause", "back", "mute", "unmute", "quiet", "talk", "scene", "health", "skip",
             "record_start", "record_stop", "end_stream", "poll")
 NEVER = ("stream_start", "go_live", "mic", "stream_key", "settings")
-EXEMPT = {"mute", "unmute", "cancel", "confirm", "end_it", "hands_off", "health"}  # no repeat/settle limits
-WHILE_HANDS_OFF = {"mute", "unmute", "cancel", "confirm", "end_it"}
+EXEMPT = {"mute", "unmute", "quiet", "talk", "cancel", "confirm", "end_it", "hands_off", "health"}  # no repeat/settle limits
+WHILE_HANDS_OFF = {"mute", "unmute", "quiet", "talk", "cancel", "confirm", "end_it"}
 FAILED = "Couldn't — check Control Room."
 
 _FILLER = {"ok", "okay", "hey", "um", "uh", "so", "yo", "alright", "and", "oh"}
@@ -67,8 +69,10 @@ PHRASES: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
     (r"^(clip|mark) (that|it|this)( one| moment)?$", "clip"),
     (r"^(brb|b r b|be right back|(put up|show) (the |my )?brb( screen| scene)?|brb (screen|scene))$", "brb"),
     (r"^(we'?re|we are|were) back$", "back"),
-    (r"^(unmute|unmute yourself|you can talk( again)?)$", "unmute"),
-    (r"^(mute|mute yourself|go quiet|quiet|be quiet|stop talking)$", "mute"),
+    (r"^(unmute|unmute yourself)$", "unmute"),
+    (r"^(mute|mute yourself|go quiet|quiet|be quiet)$", "mute"),
+    (r"^stop talking$", "quiet"),
+    (r"^you can talk( again)?$", "talk"),
     (r"^pause (the )?(stream|show)$", "pause"),
     (r"^((how'?s|how is) the stream( doing| looking)?|stream (health|check))$", "health"),
     (r"^(skip (that|it|this)( one| shoutout)?|skip the shoutout)$", "skip"),
@@ -91,8 +95,8 @@ TIER1: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
     (r"^(clip|mark) (that|it|this)\b", "clip"),
     (r"^(brb|b r b|be right back)\b", "brb"),
     (r"^(we'?re|we are) back\b", "back"),
-    (r"^stop talking\b", "mute"),
-    (r"^you can talk\b", "unmute"),
+    (r"^stop talking\b", "quiet"),
+    (r"^you can talk\b", "talk"),
 ]]
 # tier 2: no wake word, the whole utterance, undoable
 TIER2: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
@@ -127,7 +131,7 @@ def classify_prompt(text: str, scenes: list[str]) -> str:
             f"Labels: {', '.join(labels)}\n"
             "clip = mark this moment; brb = put up the be-right-back screen; pause = pause the stream "
             "(same screen); back = return from the break; "
-            "mute/unmute = the co-host's own voice; health = how the stream is doing; skip = skip the current "
+            "mute/unmute = the co-host's own voice; quiet/talk = the co-host stops / resumes chatting; health = how the stream is doing; skip = skip the current "
             "shoutout; record_start/record_stop = recording; end_stream = end the stream; poll = start a poll.\n"
             f"Said: {text!r}\nLabel:")
 
@@ -164,7 +168,8 @@ class HttpHooks:
         if not cfg.hooks_url:
             return None
         return cls(cfg.hooks_url, cfg.hooks_token_file, cfg.hooks_token_header,
-                   {"mute": cfg.hook_mute_path, "unmute": cfg.hook_unmute_path, "skip": cfg.hook_skip_path})
+                   {"mute": cfg.hook_mute_path, "unmute": cfg.hook_unmute_path, "skip": cfg.hook_skip_path,
+                    "quiet": cfg.hook_quiet_path, "talk": cfg.hook_talk_path})
 
     async def call(self, name: str) -> dict:
         path = self.paths.get(name)
@@ -565,8 +570,9 @@ class Router:
         if not res.get("ok"):
             return await self._fail(r, res)
         r.status = "acted"
-        if name in ("mute", "unmute"):
-            self.muted_for_brb = False                # a manual mute/unmute wins over the BRB one
+        if name in ("mute", "unmute", "quiet", "talk"):
+            if name in ("mute", "unmute"):
+                self.muted_for_brb = False            # a manual mute/unmute wins over the BRB one
             self.undo = (name, None, self.now())
 
     async def _do_mute(self, r: Reply, _arg) -> None:
@@ -574,6 +580,19 @@ class Router:
 
     async def _do_unmute(self, r: Reply, _arg) -> None:
         await self._hook(r, "unmute", "I'm back.")
+
+    async def _do_quiet(self, r: Reply, _arg) -> None:
+        """"Stop talking": the host app's quiet mode (big calls only) if quiet_mode is on, else a mute."""
+        if self.cfg.quiet_mode:
+            await self._hook(r, "quiet", "Big calls only.")
+        else:
+            await self._do_mute(r, None)
+
+    async def _do_talk(self, r: Reply, _arg) -> None:
+        if self.cfg.quiet_mode:
+            await self._hook(r, "talk", "I'm back.")
+        else:
+            await self._do_unmute(r, None)
 
     async def _do_skip(self, r: Reply, _arg) -> None:
         await self._hook(r, "skip", "Skipped.")
@@ -703,7 +722,7 @@ class Router:
             await self._say("Undone. Recording stopped.")
             return
         if self.hooks:
-            res = await self.hooks.call("unmute" if kind == "mute" else "mute")
+            res = await self.hooks.call({"mute": "unmute", "unmute": "mute", "quiet": "talk", "talk": "quiet"}[kind])
             r.result = res
             if not res.get("ok"):
                 return await self._fail(r, res)

@@ -89,7 +89,7 @@ Your co-host can act as the producer: the host says "clip that" and it happens. 
 | 1 | "clip that" / "mark that" | `clip_marker` | no | — |
 | 1 | "BRB" / "be right back" | BRB scene (+ co-host mute hook) | no | "undo" |
 | 1 | "we're back" | the scene before BRB (only while BRB is up) | no | — |
-| 1 | "stop talking" / "you can talk" | your co-host app's mute / unmute hook (its own voice only) | no | — |
+| 1 | "stop talking" / "you can talk" | your co-host app's mute / unmute hook (its own voice only); with `quiet_mode = true`, its quiet-mode hook instead (it keeps short calls on big moments) | no | "undo" |
 | 2 | "switch to <scene>" | `scene_switch` from `voice_scenes` + `scene_aliases` (one exact match) | no | "undo" |
 | 2 | "start recording" | `record_start` (refuses on a red preflight and names it) | no | "undo" stops it |
 | 2 | "pause stream" | BRB scene + co-host mute (the stream keeps running) | no | "undo" |

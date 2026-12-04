@@ -68,6 +68,9 @@ class Config:
     hooks_url: str = ""                       # host app API for mute / unmute / skip (empty = not wired)
     hooks_token_file: str = ""                # file holding the token sent as the hooks_token_header
     hooks_token_header: str = "X-Token"
+    quiet_mode: bool = False                  # "stop talking" -> hook_quiet_path (big calls only), not a mute
+    hook_quiet_path: str = ""
+    hook_talk_path: str = ""
     hook_mute_path: str = ""
     hook_unmute_path: str = ""
     hook_skip_path: str = ""
