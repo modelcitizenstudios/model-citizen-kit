@@ -93,15 +93,16 @@ Your co-host can act as the producer: the host says "clip that" and it happens. 
 | 2 | "switch to <scene>" | `scene_switch` from `voice_scenes` + `scene_aliases` (one exact match) | no | "undo" |
 | 2 | "start recording" | `record_start` (refuses on a red preflight and names it) | no | "undo" stops it |
 | 2 | "pause stream" | BRB scene + co-host mute (the stream keeps running) | no | "undo" |
-| 3 | "end the stream" | end scene, 10 s countdown, `stream_stop` | yes | two steps: "say 'end it'"; "cancel" stops the countdown |
+| 3 | "end the stream" / "stop the stream" | end scene, 10 s countdown, `stream_stop` | yes | two steps: "say 'end it'"; "cancel" stops the countdown |
 | 3 | "stop recording" | `record_stop` | yes | "yes", while live |
 | 3 | "hands off" | turns commands off until `hands_on()` | yes | — |
 | — | "switch to <end scene>", "how's the stream?", "skip that", "mute" / "unmute", "put up the BRB screen" | as named | yes | end scene: "yes" |
 
 - **Tier 1** fires when the phrase is the whole line or starts a short one (5 words or fewer) that isn't a question. "Clip that!" and "okay clip that please" fire; "did you clip that last night?" and "should we clip that one" don't.
-- **Tier 2** fires only when the whole line is the command, and a scene only when the name matches exactly one voice scene. A bare "undo" / "undo that" / "cancel that" reverses it within `undo_s`.
-- **Everything works with the wake word too** ("Producer, clip that"). Set `open_commands = false` to require it for every command.
-- **Sources:** only `source="host_mic"` acts. Game audio, chat and the co-host's own voice never do; pass every line the co-host speaks to `heard_self()` so mic bleed of its own voice can't fire a command. Tier 1 and 2 trust that the host's mic doesn't pick up game audio: use headphones, or `open_commands = false`.
+- **Tier 2** fires only when the whole sentence is the command, and a scene only when the name matches exactly one voice scene. A bare "undo" / "undo that" / "cancel that" reverses it within `undo_s`.
+- **How a line is read:** only the first sentence counts for tiers 1 and 2 ("Oh, switch to RL. That's what I said." fires; "Clip that? ..." doesn't). Up to two fillers in front are skipped ("all right", "okay", "well", "so", "uh"...), and so is one unknown first word (speech-to-text often garbles "Okay"), unless it's a subject, a negation or a question word: "don't clip that", "I clip that", "we're gonna clip that" stay conversation.
+- **Everything works with the wake word too**, at the start of any sentence or at the end of one ("Producer, clip that", "go ahead and clip that, Producer"). Set `open_commands = false` to require it for every command.
+- **Sources:** only `source="host_mic"` acts. Game audio, chat and the co-host's own voice never do; pass every line the co-host speaks to `heard_self()` so mic bleed of its own voice can't fire a command. A line counts as echo only if it covers at least 80% of one of the co-host's sentences from the last 10 s: if the co-host says "say 'clip that' and I'll grab it", the host saying "clip that" still works. Tier 1 and 2 trust that the host's mic doesn't pick up game audio: use headphones, or `open_commands = false`.
 - **Answers:** a bare "yes", "end it" or "cancel" counts only as the answer to a question the router just asked. Silence for `confirm_s` = cancel.
 - **Phrases first.** If a line has a command word but no exact phrase, an optional classifier you supply (`make_classifier(your_fast_model)`) may pick from the same list or `none`. Lines without a command word come back `not_command`: that's conversation, hand it to your co-host as usual.
 - **Never by voice:** go live, the mic, the stream key, OBS settings. There is no code path for them, and the OBS guard refuses them anyway.

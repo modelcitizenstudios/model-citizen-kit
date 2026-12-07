@@ -60,7 +60,15 @@ EXEMPT = {"mute", "unmute", "quiet", "talk", "cancel", "confirm", "end_it", "han
 WHILE_HANDS_OFF = {"mute", "unmute", "quiet", "talk", "cancel", "confirm", "end_it"}
 FAILED = "Couldn't — check Control Room."
 
-_FILLER = {"ok", "okay", "hey", "um", "uh", "so", "yo", "alright", "and", "oh"}
+_FILLER = {"ok", "okay", "kay", "hey", "um", "uh", "so", "yo", "alright", "and", "oh", "well", "now", "right",
+           "ah", "hmm", "just", "but", "actually"}
+# a leading word we don't know (STT garble: "Okay" heard as "Are") may be skipped, unless it changes
+# who acts or negates: "don't clip that", "I clip that", "we're gonna clip that" stay conversation
+_KEEP_FIRST = {"i", "i'm", "im", "we", "we're", "you", "you're", "they", "they're", "he", "she", "it", "it's",
+               "don't", "dont", "do", "did", "didn't", "didnt", "never", "not", "no", "can't", "cant", "cannot",
+               "won't", "wont", "will", "would", "should", "shouldn't", "could", "can", "to", "gonna", "if",
+               "when", "why", "what", "how", "who", "where", "let", "that", "this", "is", "was"}
+ECHO_COVER = 0.8        # Mike's line is her echo only if it covers this much of one of her sentences
 _POLITE = re.compile(r"^(can you |could you |would you |go ahead and |please |let's |lets )+|( please| now)+$")
 _KEYWORDS = re.compile(r"\b(clip|mark|brb|back|mute|quiet|switch|scene|cut|stream|record|recording|skip|"
                        r"end|poll|put up|screen|(go|over|flip|change) to)\b")
@@ -78,7 +86,7 @@ PHRASES: list[tuple[re.Pattern, str]] = [(re.compile(p), i) for p, i in [
     (r"^(skip (that|it|this)( one| shoutout)?|skip the shoutout)$", "skip"),
     (r"^(start|begin) (the )?recording$", "record_start"),
     (r"^stop (the )?recording$", "record_stop"),
-    (r"^end (the )?(stream|show)$", "end_stream"),
+    (r"^(end|stop) (the )?(stream|show)$", "end_stream"),
     (r"^(switch|go|cut|change)( over)? to (?P<scene>.+?)( scene)?$", "scene"),
     (r"^put up (the )?(?P<scene>.+?)( scene| screen)?$", "scene"),
     (r"^poll\b.*$", "poll"),
@@ -111,6 +119,36 @@ def norm(text: str) -> str:
     t = text.lower().replace("’", "'")
     t = re.sub(r"[^\w\s']", " ", t)
     return re.sub(r"\s+", " ", t).strip()
+
+
+def _sentences(raw: str) -> list[str]:
+    """Split on . ! ? keeping the mark, so a question can still be told apart."""
+    return [x.strip() for x in re.split(r"(?<=[.!?])\s+", raw or "") if x.strip()]
+
+
+def _lead(words: list[str]) -> int:
+    """Index after up to two leading fillers; "all right" (how STT writes it) counts as one."""
+    i = n = 0
+    while i < len(words) and n < 2:
+        if words[i] == "all" and i + 1 < len(words) and words[i + 1] == "right":
+            i += 2
+        elif words[i] in _FILLER:
+            i += 1
+        else:
+            break
+        n += 1
+    return i
+
+
+def _cands(t: str) -> list[str]:
+    """What the command could be: fillers and politeness off; then once more without one unknown first word."""
+    words = t.split()
+    words = words[_lead(words):]
+    out = [_POLITE.sub("", " ".join(words)).strip()]
+    if len(words) > 1 and words[0] not in _KEEP_FIRST:
+        rest = words[1:]
+        out.append(_POLITE.sub("", " ".join(rest[_lead(rest):])).strip())
+    return [c for c in out if c]
 
 
 def _match(text: str) -> tuple[str | None, str | None]:
@@ -244,9 +282,10 @@ class Router:
 
     # -- public ------------------------------------------------------------------------------------
     def heard_self(self, line: str) -> None:
-        """Record a line the co-host just spoke (self-echo guard)."""
+        """Record a line the co-host just spoke (self-echo guard), one entry per sentence."""
         t = self.now()
-        self.self_lines = [(a, s) for a, s in self.self_lines if t - a < 15] + [(t, norm(line))]
+        self.self_lines = [(a, s) for a, s in self.self_lines if t - a < 15] + \
+            [(t, norm(x)) for x in _sentences(line) if norm(x)]
 
     def hands_on(self) -> None:
         self.enabled = True
@@ -259,7 +298,7 @@ class Router:
                 await self._hear(r)
             finally:
                 self._reply = None
-            if r.intent or r.status == "echo" or (r.status == "ignored" and self._strip_wake(norm(text)) is not None):
+            if r.intent or r.status == "echo" or (r.status == "ignored" and self._wake(text) is not None):
                 self._log(r)
             return r
 
@@ -272,27 +311,39 @@ class Router:
 
     # -- parsing -----------------------------------------------------------------------------------
     def _strip_wake(self, t: str) -> str | None:
+        """The rest of one sentence if it starts (after fillers) or ends with the wake word."""
         words = t.split()
-        i = 0
-        while i < len(words) and i < 2 and words[i] in _FILLER:
-            i += 1
-        rest = " ".join(words[i:])
+        rest = " ".join(words[_lead(words):])
         for w in self.wake:
             if rest == w or rest.startswith(w + " "):
                 return rest[len(w):].strip()
+            if t.endswith(" " + w):                 # "go ahead and clip that, Jessica"
+                return t[:-len(w)].strip()
         return None
 
-    def _open(self, t: str, raw: str) -> tuple[str | None, str | None]:
-        """Tier 1 / tier 2 match without a wake word. Anything doubtful is conversation."""
-        if not self.cfg.open_commands or "?" in raw:
+    def _wake(self, raw: str) -> str | None:
+        """The first sentence that carries the wake word, minus the wake word."""
+        for x in _sentences(raw):
+            rest = self._strip_wake(norm(x))
+            if rest is not None:
+                return rest
+        return None
+
+    def _open(self, raw: str) -> tuple[str | None, str | None]:
+        """Tier 1 / tier 2 match without a wake word, on the first sentence. Anything doubtful is conversation."""
+        sents = _sentences(raw)
+        while len(sents) > 1 and all(w in _FILLER or w == "all" for w in norm(sents[0]).split()):
+            sents = sents[1:]                       # "Kay. Clip that.": a filler on its own isn't the sentence
+        first = (sents or [""])[0]
+        if not self.cfg.open_commands or "?" in first:
             return None, None
-        words = t.split()
-        i = 0
-        while i < len(words) and i < 2 and words[i] in _FILLER:
-            i += 1
-        u = _POLITE.sub("", " ".join(words[i:])).strip()
-        if not u:
-            return None, None
+        for u in _cands(norm(first)):
+            hit = self._open_one(u)
+            if hit[0]:
+                return hit
+        return None, None
+
+    def _open_one(self, u: str) -> tuple[str | None, str | None]:
         if OPEN_UNDO.match(u):
             fresh = self.undo and self.now() - self.undo[2] <= self.cfg.undo_s
             return ("cancel", None) if fresh else (None, None)
@@ -314,8 +365,14 @@ class Router:
         return None, None
 
     def _is_echo(self, t: str) -> bool:
-        now = self.now()
-        return any(now - a < 10 and t and (t in s or s in t) for a, s in self.self_lines if s)
+        """Mic bleed repeats most of one of her sentences; two words she quoted ("say 'clip that'") aren't echo."""
+        now, tw = self.now(), len(t.split())
+        for a, s in self.self_lines:
+            if now - a >= 10 or not s or not t:
+                continue
+            if f" {s} " in f" {t} " or (f" {t} " in f" {s} " and tw >= ECHO_COVER * len(s.split())):
+                return True
+        return False
 
     async def _hear(self, r: Reply) -> None:
         if r.source != HOST:
@@ -330,25 +387,33 @@ class Router:
                             arg=self.pending.arg))
             self._forget(self.pending)
             self.pending = None
-        rest = self._strip_wake(t)
+        rest = self._wake(r.heard)
         if rest is None:
             # no wake word: an answer to a question we just asked ...
             if self.pending or self.countdown:
+                first = norm((_sentences(r.heard) or [""])[0])
                 intent, arg = _match(t)
+                if not intent:
+                    intent, arg = _match(first)
                 if self.pending and self.pending.kind == "ask_scene" and not intent:
                     intent, arg = "scene", t
                 if intent in ("confirm", "end_it", "cancel", "scene"):
                     r.via = "phrase"
                     return await self._dispatch(r, intent, arg)
             # ... or a tier 1 / tier 2 command
-            intent, arg = self._open(t, r.heard)
+            intent, arg = self._open(r.heard)
             if intent:
                 r.via = "open"
                 await self._dispatch(r, intent, arg)
             return
         if not rest:
             return
-        intent, arg = _match(rest)
+        intent = arg = None
+        for c in _cands(rest) or [rest]:
+            intent, arg = _match(c)
+            if intent:
+                rest = c
+                break
         r.via = "phrase" if intent else None
         if not intent and self.classify and _KEYWORDS.search(rest):
             try:

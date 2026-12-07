@@ -134,7 +134,7 @@ def test_own_voice_echo_is_ignored(tmp_path):
     async def go():
         r, fake, host, clock, said = await setup(tmp_path, recording=True)
         try:
-            r.heard_self("Should I say: Nova, clip that?")
+            r.heard_self("Great save. Nova, clip that!")               # mic bleed repeats her whole sentence
             rep = await r.hear("Nova, clip that")
             assert rep.status == "echo" and writes(fake) == []
             clock.t += 11                                       # echo window passed: the host's own words count
@@ -716,6 +716,7 @@ def test_tier3_still_needs_wake_word_and_confirm(tmp_path):
         r, fake, host, clock, said = await setup(tmp_path, live=True, recording=True)
         try:
             for text in ("end the stream", "stop recording", "hands off", "switch to Ending",
+                         "All right, go ahead and stop the stream.", "I just said, go ahead and stop the stream.",
                          "how's the stream", "skip that", "mute"):
                 assert (await r.hear(text)).status == "not_command", text
             rep = await r.hear("Nova, end the stream")
@@ -789,6 +790,107 @@ def test_pause_stream_stays_a_hard_mute_with_quiet_mode_on(tmp_path):
         r, fake, host, clock, said = await setup(tmp_path, live=True, scene="RL", quiet_mode=True)
         try:
             assert (await r.hear("pause stream")).status == "acted" and host.calls == ["mute"]
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+# ---- Gate Test 4 (Dec 3, live): every missed command, verbatim from bus.jsonl ----------------------
+
+def test_gt4_quoted_command_in_her_line_is_not_echo(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True, scene="RL")
+        try:
+            r.heard_self('I can\'t switch scenes myself, so say "BRB" or "switch to BRB" and Kit will do it.')
+            clock.t += 8
+            rep = await r.hear("Switch to BRB.")
+            assert rep.status == "acted" and fake.state["scene"] == "BRB"
+            clock.t += 31
+            r.heard_self('Mike, that\'s a clip-worthy finish, five to two!')
+            r.heard_self('Say "clip that" and Kit will grab it for you.')
+            clock.t += 7
+            rep = await r.hear("Clip that.")
+            assert rep.status == "acted" and rep.intent == "clip"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_gt4_short_own_line_still_echo(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True, scene="RL")
+        try:
+            r.heard_self("Clip that. Huge.")
+            assert (await r.hear("clip that")).status == "echo"
+            r.heard_self("Say clip that.")                                # 2 of 3 words: under 80%
+            clock.t += 11
+            assert (await r.hear("clip that")).status == "acted"
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+GT4_FIRES = [
+    ("All right, switch to just chatting.", "scene", "Just Chatting"),
+    ("Oh, switch to just chatting. That's what I said.", "scene", "Just Chatting"),
+    ("Are go ahead and clip that, Nova.", "clip", None),
+    ("Okay, well, clip that.", "clip", None),
+    ("Kay. Clip that.", "clip", None),
+    ("Clip that. Did you get it?", "clip", None),
+    ("clip that, Nova", "clip", None),
+]
+
+
+def test_gt4_fillers_first_sentence_name_at_end_unknown_first_word(tmp_path):
+    async def go():
+        for text, intent, arg in GT4_FIRES:
+            r, fake, host, clock, said = await setup(tmp_path, recording=True, scene="RL")
+            try:
+                rep = await r.hear(text)
+                assert (rep.status, rep.intent) == ("acted", intent), (text, rep)
+                if arg:
+                    assert fake.state["scene"] == arg
+            finally:
+                await teardown(fake, host)
+    run(go())
+
+
+GT4_STAYS_TALK = [
+    "Don't clip that.", "Never clip that.", "I clip that all the time.", "We're gonna clip that, you know, something cooler.",
+    "Did you clip that? It was sick.", "So does that mean the clip is going to work? Or how does that work?",
+    "Well, I think we're past clipping it.", "Can you clip?", "You switch to just chatting.",
+    "Look at that. Clip that one right now guys please.", "Nice. Did you clip that?",
+    "I told Nova to clip that yesterday.",
+]
+
+
+def test_gt4_loosening_does_not_open_conversation(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, recording=True, scene="RL")
+        try:
+            for text in GT4_STAYS_TALK:
+                rep = await r.hear(text)
+                assert rep.intent is None, (text, rep.status, rep.intent)
+                clock.t += 11
+            assert writes(fake) == [] and host.calls == []
+        finally:
+            await teardown(fake, host)
+    run(go())
+
+
+def test_gt4_stop_the_stream_needs_name_and_spoken_confirm(tmp_path):
+    async def go():
+        r, fake, host, clock, said = await setup(tmp_path, live=True, recording=True)
+        try:
+            for text in ("All right, go ahead and stop the stream.", "I just said, go ahead and stop the stream."):
+                assert (await r.hear(text)).status == "not_command", text
+            rep = await r.hear("Uh, we were supposed to be past that. I shouldn't have to say your name. "
+                               "But Nova, stop the stream.")
+            assert rep.status == "confirm" and rep.intent == "end_stream" and said[-1] == "End the stream? Say 'end it'."
+            assert writes(fake) == [] and fake.state["stream_active"]
+            assert (await r.hear("no")).status == "cancelled"
+            rep = await r.hear("go ahead and stop the stream, Nova")         # name at the end: same confirm
+            assert rep.status == "confirm" and writes(fake) == []
         finally:
             await teardown(fake, host)
     run(go())
